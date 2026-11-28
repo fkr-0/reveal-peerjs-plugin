@@ -236,7 +236,8 @@ export class ArenaGame {
   }
 
   _handlePeerLeave(payload) {
-    if (!this.isHub || payload?.gameId !== this.gameId) return;
+    if (!this.isHub || !this.running || payload?.gameId !== this.gameId) return;
+    if (!payload.peerId || payload.peerId === this.network.myId) return;
     if (!this.players.delete(payload.peerId)) return;
     this.bullets = this.bullets.filter(bullet => bullet.from !== payload.peerId);
     this._recordEvent('A player left the Arena', '#b0bec5', 'leave');

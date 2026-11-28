@@ -31,6 +31,38 @@ test('Arena follower fences reordered, duplicate and previous-game snapshots', (
   expect(follower.players.get('hub').x).toBe(6);
 });
 
+test('Arena hub removes a departed participant but rejects stale and self-leave events', () => {
+  const hub = arena(true);
+  hub.players.set('hub', { x: 20 });
+  hub.players.set('peer', { x: 40 });
+  hub.bullets = [{ from: 'peer' }, { from: 'hub' }];
+  hub._recordEvent = () => {};
+  hub._checkGameOver = () => {};
+  hub._handlePeerLeave({ gameId: 'round-old', peerId: 'peer' });
+  hub._handlePeerLeave({ gameId: 'round-new', peerId: 'hub' });
+  hub._handlePeerLeave({ gameId: 'round-new' });
+  expect([...hub.players.keys()]).toEqual(['hub', 'peer']);
+  hub._handlePeerLeave({ gameId: 'round-new', peerId: 'peer' });
+  expect([...hub.players.keys()]).toEqual(['hub']);
+  expect(hub.bullets).toEqual([{ from: 'hub' }]);
+  hub.running = false;
+  hub.players.set('peer', { x: 40 });
+  hub._handlePeerLeave({ gameId: 'round-new', peerId: 'peer' });
+  expect(hub.players.has('peer')).toBe(true);
+});
+
+test('Arena rejects legacy unsequenced commands and unversioned snapshots', () => {
+  const hub = arena(true);
+  const player = { x: 100, y: 100, angle: 0, hp: 100, eliminated: false };
+  hub.players.set('peer', player);
+  hub._handleRemoteInput({ gameId: 'round-new', from: 'peer', x: 200, y: 100 });
+  hub._handleRemoteInput({ gameId: 'round-old', from: 'peer', seq: 1, x: 200, y: 100 });
+  expect(player.x).toBe(100);
+  const follower = arena(false);
+  follower._handleStateUpdate({ gameId: 'round-new', players: { hub: { x: 50 } } });
+  expect(follower.players.size).toBe(0);
+});
+
 test('Arena hub fences duplicate and wrong-game movement; ignores forged damage fields', () => {
   const hub = arena(true);
   const player = { x: 100, y: 100, radius: 10, angle: 0, hp: 100, armor: 0, eliminated: false };
