@@ -1,0 +1,71 @@
+name: Release Artifacts
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    name: Build and verify package artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout release revision
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check source syntax
+        run: pnpm check
+
+      - name: Build UMD and ESM bundles
+        run: pnpm build
+
+      - name: Verify npm tarball and write hashes
+        run: pnpm run release:artifacts
+
+      - name: Verify artifact checksum manifest
+        run: sha256sum --check release-artifacts/SHA256SUMS
+
+      - name: Upload release distributables
+        uses: actions/upload-artifact@v4
+        with:
+          name: reveal-peerjs-release-${{ github.ref_name }}
+          path: |
+            dist/
+            release-artifacts/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Install Chromium for browser acceptance
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify Chromium end-to-end acceptance
+        run: pnpm exec playwright test --project=chromium --reporter=line
+
+      - name: Upload browser test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-release-${{ github.ref_name }}
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 14

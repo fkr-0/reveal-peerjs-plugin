@@ -1,7 +1,7 @@
 {
   "name": "reveal-peerjs",
-  "version": "1.4.0",
-  "description": "Reveal.js plugin for real-time peer collaboration via PeerJS",
+  "version": "1.5.0",
+  "description": "Reveal.js plugin for synchronized peer collaboration via PeernetJS and WebRTC",
   "type": "module",
   "main": "dist/reveal-peerjs.js",
   "module": "dist/reveal-peerjs.es.js",
@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "build": "vite build",
+    "release:artifacts": "node scripts/release-artifacts.mjs",
     "dev": "vite build --watch --emptyOutDir=false",
     "preview": "node scripts/dev-server.js --no-watch",
     "dev-server": "node scripts/dev-server.js",

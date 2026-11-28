@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-11-28
+
+### Added
+
+- Integrated the pinned PeernetJS framework transport, including typed message envelopes, peer identity metadata, connection health, and room-scoped protocol validation.
+- Added bounded, expiry-aware local persistence for room-specific public chat drafts and UI preferences. Private messages are not written to local storage.
+- Added real multi-tab WebRTC/SCTP chat and reconnect tests, PeernetJS transport conformance checks, Arena/Pong replay tests, and adversarial peer-identity tests.
+- Introduced deterministic PeerJS signaling fixtures for the regular browser suite, keeping application messages on real WebRTC data channels while avoiding dependence on public signaling availability.
+- Added a release artifact verifier and CI jobs to produce downloadable UMD/ESM bundles, a package tarball, checksums, and a machine-readable build manifest.
+
+### Changed
+
+- Replaced the direct PeerJS lobby adapter with PeernetJS client/transport integration. The lobby Hub remains the authority for user membership, polls, slide synchronization, and game-session routing.
+- Arena and Pong reject old-game, duplicate, malformed, out-of-order, and non-authoritative state changes; Arena commands carry bounded sequence numbers.
+- Public chat history now retains at most 50 messages. New visitors receive a bounded recent history rather than unbounded retained state.
+- Reconnection removes stale connection views, rejects offline sends without clearing message drafts, and reconciles participants and messages on rejoin.
+- CI uses the repository's pnpm lockfile with a frozen installation and a supported Node.js runtime for all build and test jobs.
+
+### Fixed
+
+- Prevented disconnected peers from remaining marked as online and their unsent chat input from being discarded.
+- Prevented fabricated or unregistered transport connections from impersonating current members or injecting Hub controls.
+- Fixed stale Arena/Pong snapshots and outdated test fixtures that bypassed the newer game/session protocol.
+- Fixed CI test installation that incorrectly used `npm ci` despite having no npm lockfile.
+
+### Compatibility and verification
+
+- The release packages the PeernetJS source snapshot `016a6aa0` (`@peernet/peernetjs 0.1.0-dev.0`); this is a vendored development snapshot, **not** a claim of a stable upstream framework release.
+- Legacy unversioned PeerJS packets are intentionally rejected by the versioned PeernetJS application protocol. All participants must use compatible plugin builds.
+- The deterministic Chromium suite passed **119 tests** with **6 skips**; PeernetJS-specific conformance passed **8 tests**. External public PeerServer, NAT/TURN, and Firefox/WebKit acceptance remain separate checks.
+
 ## [1.4.0] - 2026-07-18
 
 ### Added
