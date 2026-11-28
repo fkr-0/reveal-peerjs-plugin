@@ -92,8 +92,6 @@ export class LobbyNetwork {
     this._activeArenaId = null;
     this._activeArenaConfig = null;
     this._latestArenaState = null;
-    this._activeArenaConfig = null;
-    this._latestArenaState = null;
     this._pongSessions = new Map();
     this._peernet = null;
     this._peernetOptions = peernetOptions;
@@ -152,7 +150,7 @@ export class LobbyNetwork {
       if (!this.connections.has(from)) return;
       if (this.isHub) {
         if (!this.users.has(from) && payload.type !== MSG.JOIN) return;
-        this._handleHubMessage(payload, { peer: from, send: msg => this._sendToPeer(from, msg) });
+        this._handleHubMessage(payload, this.connections.get(from));
       } else if (from === this.lobbyId) {
         this._handleIncomingMessage(payload, { peer: from }, from);
       }
@@ -161,6 +159,9 @@ export class LobbyNetwork {
     runtime.client.on('status', ({ state, health }) => {
       this._peernetHealth = health;
       if (state === 'offline' || state === 'reconnecting') {
+        // Invalidate virtual app connections immediately when the underlying
+        // SCTP/PeernetJS link is gone, even before a new peers event arrives.
+        this._syncPeernetPeers();
         this._emit('disconnected', { peerId: this.lobbyId, reason: state });
       }
       if (state === 'online') {
@@ -234,10 +235,9 @@ export class LobbyNetwork {
     if (!this._peernet) return;
     const { transport } = this._peernet;
     const health = transport.health();
-    if (!health.connected) return;
     const previous = new Set(this.connections.keys());
     const peers = [...transport.peers.entries()]
-      .filter(([id, entry]) => id && id !== this.myId && entry?.conn?.open)
+      .filter(([id, entry]) => health.connected && id && id !== this.myId && entry?.conn?.open)
       .slice(0, MAX_PEERS);
     for (const [peerId] of peers) {
       previous.delete(peerId);
@@ -271,6 +271,10 @@ export class LobbyNetwork {
    */
   _handleHubMessage(data, fromConn) {
     if (!data || !data.type) return;
+    // A transport message may only act through its authenticated live
+    // connection. Reject stale or fabricated connection objects, even when
+    // they claim the ID of an existing lobby user.
+    if (this._peernet && (!fromConn?.open || this.connections.get(fromConn.peer) !== fromConn)) return;
 
     const msg = data;
     if (!msg.payload || typeof msg.payload !== 'object') msg.payload = {};
@@ -335,7 +339,7 @@ export class LobbyNetwork {
           private: false,
         };
         this.chatMessages.push(chatMsg);
-        if (this.chatMessages.length > 100) this.chatMessages.shift();
+        if (this.chatMessages.length > 50) this.chatMessages.shift();
         // Relay to all
         this._broadcastFromHub(createMessage(MSG.CHAT, chatMsg));
         this._emit('chat', chatMsg);
@@ -497,8 +501,7 @@ export class LobbyNetwork {
 
       case MSG.CHAT: {
         this.chatMessages.push(msg.payload);
-        if (this.chatMessages.length > 100) this.chatMessages.shift();
-        if (this.chatMessages.length > 100) this.chatMessages.shift();
+        if (this.chatMessages.length > 50) this.chatMessages.shift();
         this._emit('chat', msg.payload);
         break;
       }
@@ -582,7 +585,17 @@ export class LobbyNetwork {
    * Broadcast a message from hub to all connected visitors
    */
   _broadcastFromHub(msg, excludePeerId = null) {
-    if (!this.isHub || !this._peernet?.client.health().connected) return;
+    if (!this.isHub) return;
+    // Protocol-level fixtures historically inject a DataConnection without
+    // starting the transport. Production traffic always uses the PeernetJS
+    // client once connect() has established the runtime.
+    if (!this._peernet) {
+      for (const [peerId, conn] of this.connections) {
+        if (peerId !== excludePeerId && conn?.open) conn.send?.(msg);
+      }
+      return;
+    }
+    if (!this._peernet.client.health().connected) return;
     for (const peerId of this.connections.keys()) {
       if (peerId !== excludePeerId && this.users.has(peerId)) this._sendToPeer(peerId, msg);
     }
@@ -592,7 +605,14 @@ export class LobbyNetwork {
    * Send message to a specific peer
    */
   _sendToPeer(peerId, msg) {
-    if (!this._peernet?.client.health().connected || !this.connections.has(peerId)) return false;
+    const conn = this.connections.get(peerId);
+    if (!conn) return false;
+    if (!this._peernet) {
+      if (!conn.open || typeof conn.send !== 'function') return false;
+      conn.send(msg);
+      return true;
+    }
+    if (!this._peernet.client.health().connected) return false;
     return this._peernet.client.send(peerId, APP_TOPIC, { ...msg, room: this.lobbyId });
   }
 

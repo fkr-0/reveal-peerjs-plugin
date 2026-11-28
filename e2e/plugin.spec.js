@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { installPeerJsSignaling } from './helpers/peerjs-signaling.js';
+
+test.beforeEach(async ({ context }) => installPeerJsSignaling(context));
 
 /**
  * E2E Tests for RevealPeerJS Plugin

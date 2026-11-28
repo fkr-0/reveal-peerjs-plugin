@@ -87,7 +87,7 @@ test.describe('Deterministic hub adversarial contract (stub transport, not signa
     expect(result).toEqual([0, 4000]);
   });
 
-  test.fixme('DoS: unbounded public-chat history must be capped before integration approval', async ({ page }) => {
+  test('DoS: public-chat history is capped at 50 messages', async ({ page }) => {
     const length = await page.evaluate(() => {
       const { LobbyNetwork, MSG } = window.__peernetAdversarial;
       const hub = new LobbyNetwork();
@@ -99,14 +99,15 @@ test.describe('Deterministic hub adversarial contract (stub transport, not signa
     expect(length).toBeLessThanOrEqual(50);
   });
 
-  test.fixme('security: unregistered connection must not send as a registered peer', async ({ page }) => {
+  test('security: fabricated connection object cannot impersonate registered peer', async ({ page }) => {
     const count = await page.evaluate(() => {
       const { LobbyNetwork, MSG } = window.__peernetAdversarial;
       const hub = new LobbyNetwork();
       hub.isHub = true;
       hub.users.set('a', { id: 'a', username: 'a', color: '#abc' });
       hub.connections.set('a', { peer: 'a', open: true });
-      hub._handleHubMessage({ type: MSG.CHAT, payload: { text: 'injected' } }, { peer: 'a' });
+      hub._peernet = {}; // Activate runtime-bound connection identity fencing.
+      hub._handleHubMessage({ type: MSG.CHAT, payload: { text: 'injected' } }, { peer: 'a', open: true });
       return hub.chatMessages.length;
     });
     expect(count).toBe(0);

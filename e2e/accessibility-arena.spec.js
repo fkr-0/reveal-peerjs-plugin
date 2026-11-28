@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { installPeerJsSignaling } from './helpers/peerjs-signaling.js';
+
+test.beforeEach(async ({ context }) => installPeerJsSignaling(context));
 
 function isolatedLobbyUrl(label) {
   return `/example/?e2e=${label}-${Date.now()}-${Math.random().toString(36).slice(2)}`;

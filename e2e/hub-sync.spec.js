@@ -242,6 +242,8 @@ test.describe('Hub-based game synchronization', () => {
 
       const follower = new PongGame(fakeNetwork, false, 'visitor-a', { gameId: 'pong-1' });
       follower.render();
+      // State snapshots are accepted only while this game session is active.
+      follower.running = true;
       const hasStateHandler = handlers.has('pong-state');
       if (hasStateHandler) {
         handlers.get('pong-state')({

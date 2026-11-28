@@ -52,3 +52,47 @@ Offline reproducibility prerequisite: provision dependencies through the project
 ## Smallest next verifiable increment
 
 Install locked dependencies in an approved, reproducible environment, run the six QA cases, capture failure receipts for both previously `fixme` negative controls after enabling them, then add a hermetic controlled virtual-bus replay for epoch/session ordering, rejoin, persistence-denial and DOM XSS. Validate the migrated sibling commits **only in a reviewed integration worktree**, without overwriting their independent branches.
+
+## Verified integration follow-up — 2026-11-28
+
+This section documents the **subsequent integrated tree**, not the earlier isolated
+QA baseline. It supersedes the baseline NO-GO decision for local, deterministic
+integration gates only. The independent baseline observations above remain intact.
+
+- Integration branch: `work/peernet-integration-20261128`, based on `019ce7a`.
+- Eleven worker commits from transport, Games, chat/persistence and QA were
+  cherry-picked conflict-free. The PeernetJS source snapshot is pinned to
+  `016a6aa0dbcdfa37cc3a6450feb2b0e25f1e36d1`
+  (`@peernet/peernetjs 0.1.0-dev.0`), vendored under `src/peernet-vendor`.
+- Migrated runtime requires room-scoped protocol v2 packets and PeernetJS
+  envelopes. The lobby hub remains authoritative for roster, chat, polls,
+  Pong sessions and Arena snapshots; visitors cannot relay authoritative game
+  controls. Stale epochs, duplicate/reordered state and wrong-game commands are fenced.
+- The original two negative QA controls are now **regular passing tests**:
+  public history retains at most 50 messages and a fabricated connection object
+  cannot impersonate the current authenticated peer. A real SCTP integration test
+  also withholds application JOIN and verifies that unregistered traffic cannot
+  inject chat, roster or host controls.
+- Reconnect invalidates stale app connection facades, refuses offline chat and
+  restores room membership and chat on a fresh PeerJS negotiation. Local storage
+  saves bounded room-specific public drafts and normalized preferences, not
+  private messages or unbounded network state. Malformed, incompatible and
+  quota-denied storage paths are tested.
+- The shared local PeerJS signaling fixture simulates rendezvous only. The
+  actual application payloads in multi-tab tests still travel over native
+  browser WebRTC/SCTP data channels.
+
+| Verification on integrated worktree | Exit | Result |
+| --- | ---: | --- |
+| `pnpm install --offline --frozen-lockfile` | 0 | Locked dependencies restored from available pnpm cache |
+| `pnpm check` | 0 | 51 JavaScript syntax checks |
+| `pnpm build` | 0 | UMD and ESM production bundles built |
+| `pnpm exec playwright test --project=chromium --reporter=dot` | 0 | **119 passed, 6 skipped, 0 failed** |
+| `pnpm exec playwright test --config=src/peernet-playwright.config.js --reporter=line` | 0 | **8 passed, 0 failed** |
+| `pnpm exec playwright test e2e/peernet-adversarial.spec.js e2e/peernet-chat-persistence.spec.js e2e/peernet-transport.spec.js e2e/hub-sync.spec.js --project=chromium --reporter=line` | 0 | **32 passed, 1 skipped, 0 failed** |
+
+**Decision: local deterministic integration GO.** This does not certify a
+deployed PeerServer, real NAT/TURN connectivity, Firefox/WebKit parity or a
+published stable PeernetJS release. Optional public-signaling tests gated by
+`RPJS_LIVE_PEERJS=1` were not run; these remain explicit release acceptance
+checks before claiming production-grade cross-network connectivity.

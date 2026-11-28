@@ -1,50 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { loadLocalState, saveLocalState, clearLocalState } from '../src/local-state.js';
 import { loadSettings, saveSettings } from '../src/settings.js';
-
-// Deterministic signaling boundary: actual PeerJS clients create their own
-// WebSockets and negotiate their own native RTCPeerConnections. Only the
-// PeerServer rendezvous messages are simulated here; no application payload
-// is relayed by this harness. External PeerServer is covered separately.
-async function installPeerJsSignaling(context) {
-  let nextId = 0;
-  const registered = new Map();
-  const pending = new Map();
-  const traffic = [];
-  await context.route('**/peerjs/id?**', route => route.fulfill({
-    status: 200, contentType: 'text/plain', body: `g3-visitor-${++nextId}`,
-  }));
-  await context.routeWebSocket('**/peerjs?**', socket => {
-    const url = new URL(socket.url());
-    const id = url.searchParams.get('id');
-    if (!id) { socket.close(); return; }
-    if (registered.has(id)) {
-      socket.send(JSON.stringify({ type: 'ID-TAKEN' }));
-      socket.close();
-      return;
-    }
-    registered.set(id, socket);
-    socket.onMessage(data => {
-      let msg;
-      try { msg = JSON.parse(data.toString()); } catch { return; }
-      if (msg.type === 'HEARTBEAT') return;
-      traffic.push({ from: id, to: msg.dst, type: msg.type });
-      const receiver = registered.get(msg.dst);
-      const packet = JSON.stringify({ ...msg, src: id });
-      if (receiver) receiver.send(packet);
-      else if (msg.type === 'OFFER') {
-        const queued = pending.get(msg.dst) || [];
-        queued.push(packet);
-        pending.set(msg.dst, queued);
-      }
-    });
-    socket.onClose(() => { if (registered.get(id) === socket) registered.delete(id); });
-    socket.send(JSON.stringify({ type: 'OPEN' }));
-    for (const packet of pending.get(id) || []) socket.send(packet);
-    pending.delete(id);
-  });
-  return { traffic, registered };
-}
+import { PROTOCOL_VERSION } from '../src/protocol.js';
+import { installPeerJsSignaling } from './helpers/peerjs-signaling.js';
 
 // Capture only the real network object constructed by the production plugin.
 // In particular, sendRaw below goes through PeerJS DataConnection.send and its
@@ -64,7 +22,7 @@ async function sendActualPeerJsData(page, message) {
     if (!connection?.open) throw new Error('actual PeerJS hub DataConnection is not open');
     connection.send(message);
     return { peerId: connection.peer, open: connection.open };
-  }, message);
+  }, { protocolVersion: PROTOCOL_VERSION, ...message });
 }
 
 test('actual PeerJS DataConnection rejects forged visitor hub controls and attributes chat to connection', async ({ browser }) => {
@@ -133,7 +91,7 @@ test('actual PeerJS DataConnection rejects forged visitor hub controls and attri
         const network = window.__rpjsActualNetwork;
         const connection = network.connections.get(victimId);
         if (!connection?.open) throw new Error('real hub PeerJS DataConnection closed');
-        connection.send({ type: 'poll-start', timestamp: Date.now(), payload: { pollId: 'g4-valid-poll', question: 'verified', hubSync } });
+        connection.send({ protocolVersion: 2, type: 'poll-start', timestamp: Date.now(), payload: { pollId: 'g4-valid-poll', question: 'verified', hubSync } });
       }, { victimId, hubSync });
     }
     await expect.poll(() => victim.evaluate(() => window.__g4PollStarts)).toEqual(['g4-valid-poll']);
@@ -162,9 +120,11 @@ test('actual PeerJS DataConnection close, offline rejection and fresh LobbyNetwo
     await visitor.locator('#rpjs-chat-input').fill('G5 before disconnect');
     await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
     await expect(hub.locator('#rpjs-chat-messages')).toContainText('G5 before disconnect');
-    await visitor.evaluate(() => window.__rpjsActualNetwork.connections.get(window.__rpjsActualNetwork.lobbyId).close());
+    // Close the actual SCTP connection; LobbyNetwork.connections now exposes
+    // PeernetJS app-send facades, not raw DataConnection instances.
+    await visitor.evaluate(() => window.__rpjsActualNetwork._peernet.transport.peers.get(window.__rpjsActualNetwork.lobbyId).conn.close());
     await expect.poll(() => hub.evaluate(id => window.__rpjsActualNetwork.users.has(id), oldId)).toBe(false);
-    await expect.poll(() => visitor.evaluate(() => window.__rpjsActualNetwork.connections.get(window.__rpjsActualNetwork.lobbyId)?.open)).toBe(false);
+    await expect.poll(() => visitor.evaluate(() => Boolean(window.__rpjsActualNetwork.connections.get(window.__rpjsActualNetwork.lobbyId)?.open))).toBe(false);
     await visitor.locator('#rpjs-chat-input').fill('G5 offline must remain');
     await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
     await expect(visitor.locator('#rpjs-chat-input')).toHaveValue('G5 offline must remain');
@@ -222,7 +182,7 @@ test('actual PeerJS hub DataConnection rejects retired epochs, stale poll revisi
       await hub.evaluate(({ visitorId, type, pollId, epoch, seq, claimedHub, hubId }) => {
         const connection = window.__rpjsActualNetwork.connections.get(visitorId);
         if (!connection?.open) throw new Error('hub SCTP channel unavailable');
-        connection.send({ type, timestamp: Date.now(), payload: { pollId, question: 'G5', hubSync: { hubId: claimedHub || hubId, epoch, seq } } });
+        connection.send({ protocolVersion: 2, type, timestamp: Date.now(), payload: { pollId, question: 'G5', hubSync: { hubId: claimedHub || hubId, epoch, seq } } });
       }, { visitorId, type, pollId, epoch, seq, claimedHub, hubId });
     }
     await expect.poll(() => visitor.evaluate(() => window.__g5Accepted)).toEqual([
@@ -318,100 +278,58 @@ test('public PeerJS signaling is a separate opt-in external integration check', 
   } finally { await context.close(); }
 });
 
-// Real Chromium WebRTC data channels with in-process SDP exchange. The exchange
-// is signaling only: application messages travel exclusively through SCTP.
-// This deliberately does not prove PeerJS's public signaling service works.
-async function openRtcPeer(context, id, hub = false) {
-  const page = await context.newPage();
-  await page.goto('/e2e/fixtures/hub-sync-harness.html?rtc-room');
-  await page.evaluate(async ({ id, hub }) => {
-    const { LobbyNetwork } = await import('/src/networking.js');
-    const { LobbyPanel } = await import('/src/lobby-panel.js');
-    const network = new LobbyNetwork();
-    network.lobbyId = 'rtc-hub';
-    network.myId = id;
-    network.isHub = hub;
-    network.myUser = { id, username: id, color: '#4fc3f7', isHub: hub, number: hub ? 0 : 1 };
-    if (hub) network.users.set(id, { ...network.myUser, conn: null });
-    const panel = new LobbyPanel(network, { goOffline: false });
-    panel.show();
-    network.on('chat', () => panel.updateChat());
-    network.on('user-list', () => panel.updateUsers());
-    const rtc = new RTCPeerConnection({ iceServers: [] });
-    window.__rtcPeer = { rtc, network, panel, channels: [] };
-  }, { id, hub });
-  return page;
-}
-
-async function connectRtcPeers(hub, visitor) {
-  await hub.evaluate(() => {
-    const state = window.__rtcPeer;
-    state.rtc.ondatachannel = ({ channel }) => {
-      const conn = {
-        peer: 'alice', open: false,
-        callbacks: new Map(),
-        on(name, callback) { this.callbacks.set(name, callback); },
-        send(payload) { channel.send(JSON.stringify(payload)); },
-      };
-      channel.onmessage = ({ data }) => conn.callbacks.get('data')?.(JSON.parse(data));
-      channel.onopen = () => { conn.open = true; conn.callbacks.get('open')?.(); };
-      channel.onclose = () => { conn.open = false; conn.callbacks.get('close')?.(); };
-      state.channels.push(channel);
-      state.network._handleHubConnection(conn);
-    };
-  });
-  await visitor.evaluate(() => {
-    const state = window.__rtcPeer;
-    const channel = state.rtc.createDataChannel('peerjs-data');
-    const conn = {
-      peer: 'rtc-hub', open: false,
-      callbacks: new Map(),
-      on(name, callback) { this.callbacks.set(name, callback); },
-      send(payload) { channel.send(JSON.stringify(payload)); },
-    };
-    channel.onmessage = ({ data }) => state.network._handleIncomingMessage(JSON.parse(data), conn, 'rtc-hub');
-    channel.onopen = () => {
-      conn.open = true;
-      state.network.connections.set('rtc-hub', conn);
-      conn.send({ type: 'join', payload: { username: 'alice', color: '#4fc3f7' } });
-    };
-    channel.onclose = () => { conn.open = false; };
-    state.channels.push(channel);
-  });
-  const offer = await visitor.evaluate(async () => {
-    const pc = window.__rtcPeer.rtc;
-    await pc.setLocalDescription(await pc.createOffer());
-    await new Promise(resolve => pc.iceGatheringState === 'complete' ? resolve() : pc.addEventListener('icegatheringstatechange', () => {
-      if (pc.iceGatheringState === 'complete') resolve();
-    }));
-    return pc.localDescription.toJSON();
-  });
-  const answer = await hub.evaluate(async offer => {
-    const pc = window.__rtcPeer.rtc;
-    await pc.setRemoteDescription(offer);
-    await pc.setLocalDescription(await pc.createAnswer());
-    await new Promise(resolve => pc.iceGatheringState === 'complete' ? resolve() : pc.addEventListener('icegatheringstatechange', () => {
-      if (pc.iceGatheringState === 'complete') resolve();
-    }));
-    return pc.localDescription.toJSON();
-  }, offer);
-  await visitor.evaluate(answer => window.__rtcPeer.rtc.setRemoteDescription(answer), answer);
-  await expect.poll(() => hub.evaluate(() => window.__rtcPeer.network.users.has('alice'))).toBe(true);
-}
-
-test('real in-browser WebRTC/SCTP peer transport delivers chat to hub and rejects markup', async ({ browser }) => {
+// Unregistered transport peers must not bypass the application JOIN handshake.
+test('unregistered PeernetJS SCTP peer cannot inject chat, roster or hub controls', async ({ browser }) => {
   const context = await browser.newContext();
+  await captureRealLobbyNetworks(context);
+  await installPeerJsSignaling(context);
+  const room = `unregistered-${Date.now()}`;
   try {
-    const hub = await openRtcPeer(context, 'rtc-hub', true);
-    const visitor = await openRtcPeer(context, 'alice');
-    await connectRtcPeers(hub, visitor);
-    await visitor.locator('#rpjs-chat-input').fill('RTC <img src=x onerror=alert(1)>');
-    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
-    await expect(hub.locator('#rpjs-chat-messages')).toContainText('RTC <img');
+    const hub = await context.newPage();
+    await hub.goto(`/example/?room=${room}`);
+    await hub.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => hub.evaluate(() => window.__rpjsActualNetwork?.isHub)).toBe(true);
+    await hub.evaluate(() => {
+      window.__roguePollEvents = [];
+      window.__rogueTransportMessages = 0;
+      const network = window.__rpjsActualNetwork;
+      network.on('poll-start', payload => window.__roguePollEvents.push(payload));
+      network._peernet.client.on('message', ({ topic, payload }) => {
+        if (topic === 'reveal/application-v2' && ['chat', 'poll-start', 'user-list'].includes(payload?.type)) {
+          window.__rogueTransportMessages += 1;
+        }
+      });
+      // Withhold registration, preserving the genuine PeernetJS socket and
+      // all post-connect receive checks for an unregistered transport peer.
+      const handle = network._handleHubMessage.bind(network);
+      network._handleHubMessage = (data, conn) => {
+        if (data.type !== 'join') handle(data, conn);
+      };
+    });
+    const rogue = await context.newPage();
+    await rogue.goto(`/example/?room=${room}`);
+    await rogue.locator('#rpjs-btn-lobby').click();
+    const rogueId = await rogue.evaluate(() => window.__rpjsActualNetwork.myId);
+    await expect.poll(() => hub.evaluate(id => window.__rpjsActualNetwork.connections.has(id), rogueId)).toBe(true);
+    expect(await hub.evaluate(id => window.__rpjsActualNetwork.users.has(id), rogueId)).toBe(false);
+    const sent = await rogue.evaluate(() => {
+      const network = window.__rpjsActualNetwork;
+      return ['chat', 'poll-start', 'user-list'].map(type => network._sendToPeer(network.lobbyId, {
+        protocolVersion: 2, type, timestamp: Date.now(),
+        payload: { text: 'unregistered XSS <img src=x onerror=alert(1)>', pollId: 'rogue', users: [] },
+      }));
+    });
+    expect(sent).toEqual([true, true, true]);
+    await expect.poll(() => hub.evaluate(() => window.__rogueTransportMessages)).toBe(3);
+    const observedState = await hub.evaluate(() => ({
+      userCount: window.__rpjsActualNetwork.users.size,
+      chatCount: window.__rpjsActualNetwork.chatMessages.length,
+      pollCount: window.__roguePollEvents.length,
+      activePollId: window.__rpjsActualNetwork._activePollId,
+    }));
+    expect(observedState).toEqual({ userCount: 1, chatCount: 0, pollCount: 0, activePollId: null });
     await expect(hub.locator('#rpjs-chat-messages img')).toHaveCount(0);
-    expect(await hub.evaluate(() => window.__rtcPeer.rtc.connectionState)).toBe('connected');
-    await visitor.evaluate(() => window.__rtcPeer.rtc.close());
-    await expect.poll(() => visitor.evaluate(() => window.__rtcPeer.rtc.connectionState)).toBe('closed');
+    await rogue.evaluate(() => window.__rpjsActualNetwork.destroy());
   } finally { await context.close(); }
 });
 

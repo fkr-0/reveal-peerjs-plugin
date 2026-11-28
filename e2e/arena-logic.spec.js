@@ -265,13 +265,16 @@ test.describe('arena simulation primitives', () => {
     Object.assign(game, {
       network: { myId: 'hub' },
       isHub: true,
+      running: true,
+      gameId: 'arena-1',
+      _lastInputSequence: new Map(),
       W: 1000,
       H: 500,
       walls: [],
       players: new Map([['visitor-a', player]]),
     });
 
-    game._handleRemoteInput({ from: 'visitor-a', x: 900, y: 100, angle: 1.25 });
+    game._handleRemoteInput({ gameId: 'arena-1', from: 'visitor-a', seq: 1, x: 900, y: 100, angle: 1.25 });
 
     expect(player.x).toBeLessThanOrEqual(112);
     expect(player.y).toBe(100);
@@ -287,11 +290,15 @@ test.describe('arena simulation primitives', () => {
     Object.assign(game, {
       network: { myId: 'hub' },
       isHub: true,
+      running: true,
+      gameId: 'arena-1',
+      _lastShootSequence: new Map(),
       players: new Map([['visitor-a', player]]),
       bullets: [],
     });
 
     game._handleRemoteShoot({
+      gameId: 'arena-1', seq: 1,
       from: 'visitor-a',
       x: 999,
       y: 999,
@@ -366,7 +373,9 @@ test.describe('arena simulation primitives', () => {
     Object.assign(game, {
       network: { myId: 'visitor-a' },
       isHub: false,
+      running: true,
       gameId: 'arena-1',
+      _lastAppliedRevision: -1,
       players: new Map([
         ['visitor-a', { x: 900, y: 400, angle: 2, hp: BASE_HP, armor: 0, weapon: 'blaster', eliminated: false }],
         ['departed', { x: 50, y: 50, angle: 0, hp: BASE_HP, armor: 0, weapon: 'blaster', eliminated: false }],
@@ -381,6 +390,7 @@ test.describe('arena simulation primitives', () => {
 
     game._handleStateUpdate({
       gameId: 'arena-1',
+      revision: 1,
       players: {
         'visitor-a': { x: 120, y: 80, angle: 0.5, hp: 75, armor: 10, weapon: 'rapid', eliminated: false },
       },
@@ -405,13 +415,15 @@ test.describe('arena simulation primitives', () => {
     Object.assign(game, {
       network: { myId: 'hub' },
       isHub: true,
+      running: true,
       gameId: 'arena-1',
+      _lastShootSequence: new Map(),
       players: new Map([['visitor-a', player]]),
       bullets: [],
     });
 
-    game._handleRemoteShoot({ gameId: 'arena-1', from: 'visitor-a', angle: 0 });
-    game._handleRemoteShoot({ gameId: 'arena-1', from: 'visitor-a', angle: 0 });
+    game._handleRemoteShoot({ gameId: 'arena-1', from: 'visitor-a', seq: 1, angle: 0 });
+    game._handleRemoteShoot({ gameId: 'arena-1', from: 'visitor-a', seq: 2, angle: 0 });
 
     expect(game.bullets).toHaveLength(1);
   });
