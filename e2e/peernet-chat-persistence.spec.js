@@ -143,6 +143,96 @@ test('actual PeerJS DataConnection rejects forged visitor hub controls and attri
   } finally { await context.close(); }
 });
 
+test('actual PeerJS DataConnection close, offline rejection and fresh LobbyNetwork.connect reconcile membership and chat', async ({ browser }) => {
+  const context = await browser.newContext();
+  await captureRealLobbyNetworks(context);
+  const signal = await installPeerJsSignaling(context);
+  const room = `g5-reconnect-${Date.now()}`;
+  async function join() {
+    const page = await context.newPage();
+    await page.goto(`/example/?room=${room}`);
+    await page.locator('#rpjs-btn-lobby').click();
+    return page;
+  }
+  try {
+    const hub = await join();
+    const visitor = await join();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 20000 }).toBe(2);
+    const oldId = await visitor.evaluate(() => window.__rpjsActualNetwork.myId);
+    await visitor.locator('#rpjs-chat-input').fill('G5 before disconnect');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(hub.locator('#rpjs-chat-messages')).toContainText('G5 before disconnect');
+    await visitor.evaluate(() => window.__rpjsActualNetwork.connections.get(window.__rpjsActualNetwork.lobbyId).close());
+    await expect.poll(() => hub.evaluate(id => window.__rpjsActualNetwork.users.has(id), oldId)).toBe(false);
+    await expect.poll(() => visitor.evaluate(() => window.__rpjsActualNetwork.connections.get(window.__rpjsActualNetwork.lobbyId)?.open)).toBe(false);
+    await visitor.locator('#rpjs-chat-input').fill('G5 offline must remain');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(visitor.locator('#rpjs-chat-input')).toHaveValue('G5 offline must remain');
+    await expect(visitor.locator('.rpjs-chat-system')).toContainText('not sent');
+    await expect(hub.locator('#rpjs-chat-messages')).not.toContainText('G5 offline must remain');
+
+    // Reload creates a fresh production LobbyNetwork, invokes connect(settings)
+    // and negotiates a fresh PeerJS DataConnection over native SCTP.
+    await visitor.reload();
+    await visitor.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 20000 }).toBe(2);
+    const newId = await visitor.evaluate(() => window.__rpjsActualNetwork.myId);
+    expect(newId).not.toBe(oldId);
+    expect(await hub.evaluate(id => window.__rpjsActualNetwork.users.has(id), oldId)).toBe(false);
+    await visitor.locator('#rpjs-chat-input').fill('G5 restored connection');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect.poll(() => hub.evaluate(() => window.__rpjsActualNetwork.chatMessages.filter(m => m.text === 'G5 restored connection').length)).toBe(1);
+    await expect(visitor.locator('#rpjs-chat-messages')).toContainText('G5 before disconnect');
+    expect(signal.traffic.filter(item => item.type === 'OFFER').length).toBeGreaterThanOrEqual(2);
+    expect(signal.traffic.filter(item => item.type === 'ANSWER').length).toBeGreaterThanOrEqual(2);
+  } finally { await context.close(); }
+});
+
+test('actual PeerJS hub DataConnection rejects retired epochs, stale poll revisions and wrong sessions', async ({ browser }) => {
+  const context = await browser.newContext();
+  await captureRealLobbyNetworks(context);
+  const signal = await installPeerJsSignaling(context);
+  const room = `g5-epochs-${Date.now()}`;
+  try {
+    const hub = await context.newPage();
+    await hub.goto(`/example/?room=${room}`);
+    await hub.locator('#rpjs-btn-lobby').click();
+    const visitor = await context.newPage();
+    await visitor.goto(`/example/?room=${room}`);
+    await visitor.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 20000 }).toBe(2);
+    await visitor.evaluate(() => {
+      window.__g5Accepted = [];
+      for (const type of ['poll-start', 'poll-results']) {
+        window.__rpjsActualNetwork.on(type, payload => window.__g5Accepted.push(`${type}:${payload.pollId}`));
+      }
+    });
+    const visitorId = await visitor.evaluate(() => window.__rpjsActualNetwork.myId);
+    const hubId = await hub.evaluate(() => window.__rpjsActualNetwork.myId);
+    for (const { type, pollId, epoch, seq, claimedHub } of [
+      { type: 'poll-start', pollId: 'old', epoch: 'session-a', seq: 10 },
+      { type: 'poll-start', pollId: 'duplicate', epoch: 'session-a', seq: 10 },
+      { type: 'poll-start', pollId: 'stale', epoch: 'session-a', seq: 9 },
+      { type: 'poll-results', pollId: 'wrong-session', epoch: 'session-a', seq: 11, claimedHub: 'other-hub' },
+      { type: 'poll-start', pollId: 'current', epoch: 'session-b', seq: 1 },
+      { type: 'poll-start', pollId: 'retired', epoch: 'session-a', seq: 12 },
+      { type: 'poll-results', pollId: 'wrong-poll', epoch: 'session-b', seq: 2 },
+      { type: 'poll-results', pollId: 'current', epoch: 'session-b', seq: 3 },
+    ]) {
+      await hub.evaluate(({ visitorId, type, pollId, epoch, seq, claimedHub, hubId }) => {
+        const connection = window.__rpjsActualNetwork.connections.get(visitorId);
+        if (!connection?.open) throw new Error('hub SCTP channel unavailable');
+        connection.send({ type, timestamp: Date.now(), payload: { pollId, question: 'G5', hubSync: { hubId: claimedHub || hubId, epoch, seq } } });
+      }, { visitorId, type, pollId, epoch, seq, claimedHub, hubId });
+    }
+    await expect.poll(() => visitor.evaluate(() => window.__g5Accepted)).toEqual([
+      'poll-start:old', 'poll-start:current', 'poll-results:current',
+    ]);
+    expect(signal.traffic.some(item => item.type === 'OFFER')).toBe(true);
+    expect(signal.traffic.some(item => item.type === 'ANSWER')).toBe(true);
+  } finally { await context.close(); }
+});
+
 test('actual PeerJS signaling and LobbyNetwork.connect negotiate native two-tab WebRTC chat', async ({ browser }) => {
   const context = await browser.newContext();
   const signal = await installPeerJsSignaling(context);

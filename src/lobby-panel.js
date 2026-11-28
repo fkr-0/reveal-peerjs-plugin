@@ -300,7 +300,9 @@ export class LobbyPanel {
     const text = input.value.trim();
     if (!text) return;
 
-    if (!this.network.myId || (this.chatTarget && !this.network.getUserList().some(u => u.id === this.chatTarget))) {
+    const hubConnection = this.network.connections?.get?.(this.network.lobbyId);
+    const offlineVisitor = !this.network.isHub && this.network.connections instanceof Map && !hubConnection?.open;
+    if (!this.network.myId || offlineVisitor || (this.chatTarget && !this.network.getUserList().some(u => u.id === this.chatTarget))) {
       this._addSystemMessage('Message not sent: connection or recipient unavailable.');
       return;
     }
