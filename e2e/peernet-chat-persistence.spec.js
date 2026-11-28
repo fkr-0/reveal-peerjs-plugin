@@ -309,8 +309,15 @@ test('unregistered PeernetJS SCTP peer cannot inject chat, roster or hub control
     const rogue = await context.newPage();
     await rogue.goto(`/example/?room=${room}`);
     await rogue.locator('#rpjs-btn-lobby').click();
+    // Firefox may still be negotiating the native data channel at this point.
+    // Wait for the actual PeernetJS client identity, not just the opened UI.
+    await expect.poll(() => rogue.evaluate(() => Boolean(
+      window.__rpjsActualNetwork?.myId
+        && window.__rpjsActualNetwork?._peernet?.client.health().connected,
+    )), { timeout: 20000 }).toBe(true);
     const rogueId = await rogue.evaluate(() => window.__rpjsActualNetwork.myId);
-    await expect.poll(() => hub.evaluate(id => window.__rpjsActualNetwork.connections.has(id), rogueId)).toBe(true);
+    await expect.poll(() => hub.evaluate(id => window.__rpjsActualNetwork.connections.has(id), rogueId),
+      { timeout: 20000 }).toBe(true);
     expect(await hub.evaluate(id => window.__rpjsActualNetwork.users.has(id), rogueId)).toBe(false);
     const sent = await rogue.evaluate(() => {
       const network = window.__rpjsActualNetwork;
