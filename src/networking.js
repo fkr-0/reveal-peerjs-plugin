@@ -1,17 +1,17 @@
 /**
- * Networking module - PeerJS lobby management
+ * Networking module - PeernetJS hub-authoritative lobby management
  *
  * Architecture:
  * - Star topology: Hub is the central relay
- * - Hub creates a Peer with deterministic ID from URL hash
+ * - PeernetJS transport elects the deterministic hub ID from URL hash
  * - Visitors connect to the hub
  * - Hub relays messages between all peers
- * - Direct peer connections for pong (low latency)
+ * - Application messages cross the PeernetJS v1 envelope boundary
  */
 
-import Peer from 'peerjs';
 import { HUB_AUTHORITATIVE_TYPES, MSG, createMessage } from './protocol.js';
 import { normalizeCharacterType } from './arena-rules.js';
+import { APP_TOPIC, MAX_PEERS, createPeernetRuntime, validateAppPacket } from './peernet-transport.js';
 
 function createSessionId(prefix) {
   const uuid = globalThis.crypto?.randomUUID?.();
@@ -70,7 +70,7 @@ function getLobbyId() {
 }
 
 export class LobbyNetwork {
-  constructor() {
+  constructor({ peernetOptions = {} } = {}) {
     this.peer = null;
     this.isHub = false;
     this.lobbyId = getLobbyId();
@@ -90,7 +90,16 @@ export class LobbyNetwork {
     this._retiredHubEpochs = new Set();
     this._activePollId = null;
     this._activeArenaId = null;
+    this._activeArenaConfig = null;
+    this._latestArenaState = null;
+    this._activeArenaConfig = null;
+    this._latestArenaState = null;
     this._pongSessions = new Map();
+    this._peernet = null;
+    this._peernetOptions = peernetOptions;
+    this._peernetHealth = null;
+    this._recentEnvelopes = new Map();
+    this._joining = false;
   }
 
   on(event, callback) {
@@ -121,193 +130,140 @@ export class LobbyNetwork {
     this._activeArenaId = null;
   }
 
-  /**
-   * Connect to the lobby. First visitor becomes hub.
-   */
-  connect(settings) {
-    return new Promise((resolve, reject) => {
-      const username = normalizeUsername(settings.username || 'Visitor');
-      const color = normalizeColor(settings.color);
-      const arenaCharacter = normalizeCharacterType(settings.arenaCharacter);
-
-      // Try to become hub first
-      const hubPeer = new Peer(this.lobbyId, {
-        debug: 0,
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-          ],
-        },
-      });
-
-      let resolved = false;
-
-      hubPeer.on('open', (id) => {
-        // We are the hub!
-        this.peer = hubPeer;
-        this.isHub = true;
-        this.myId = id;
-        // Assign unique name if using default
-        const hubName = username && !username.startsWith('Visitor')
-          ? username
-          : 'Visitor #1 (Hub)';
-
-        this.myUser = {
-          id,
-          username: hubName,
-          color,
-          arenaCharacter,
-          isHub: true,
-          number: 0,
-        };
-        this.users.set(id, { ...this.myUser, conn: null });
-        resolved = true;
-        this._emit('connected', { isHub: true, user: this.myUser });
-        this._emit('user-list', this.getUserList());
-        resolve({ isHub: true });
-      });
-
-      hubPeer.on('error', (err) => {
-        if (err.type === 'unavailable-id' && !resolved) {
-          resolved = true;
-          hubPeer.destroy();
-          this._connectAsVisitor(username, color, arenaCharacter).then(resolve).catch(reject);
-        } else if (!resolved) {
-          this._emit('error', err);
-          reject(err);
-        }
-      });
-
-      // Set timeout - if hub peer doesn't open in 5s, try as visitor
-      setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          hubPeer.destroy();
-          this._connectAsVisitor(username, color, arenaCharacter).then(resolve).catch(reject);
-        }
-      }, 5000);
-
-      // Hub connection handling
-      hubPeer.on('connection', (conn) => {
-        this._handleHubConnection(conn);
-      });
-    });
-  }
-
-  _connectAsVisitor(username, color, arenaCharacter) {
-    return new Promise((resolve, reject) => {
-      const visitorPeer = new Peer(undefined, {
-        debug: 0,
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-          ],
-        },
-      });
-
-      visitorPeer.on('open', (id) => {
-        this.peer = visitorPeer;
-        this.isHub = false;
-        this.myId = id;
-
-        // Connect to hub
-        const conn = visitorPeer.connect(this.lobbyId, { reliable: true });
-
-        conn.on('open', () => {
-          this.connections.set(this.lobbyId, conn);
-
-          // Send join message
-          conn.send(createMessage(MSG.JOIN, {
-            id,
-            username,
-            color,
-            arenaCharacter,
-            isHub: false,
-          }));
-
-          this.myUser = {
-            id,
-            username,
-            color,
-            arenaCharacter,
-            isHub: false,
-            number: -1, // will be assigned by hub
-          };
-
-          this._emit('connected', { isHub: false, user: this.myUser });
-          resolve({ isHub: false });
-        });
-
-        conn.on('data', (data) => {
-          this._handleIncomingMessage(data, conn, this.lobbyId);
-        });
-
-        conn.on('close', () => {
-          this._emit('disconnected', { peerId: this.lobbyId });
-        });
-
-        conn.on('error', (err) => {
-          this._emit('error', err);
-        });
-      });
-
-      visitorPeer.on('error', (err) => {
-        this._emit('error', err);
-        reject(err);
-      });
-
-      // Unexpected direct connections are retained only for clean shutdown;
-      // application messages from them are rejected by _handleIncomingMessage.
-      visitorPeer.on('connection', (conn) => {
-        this._handleDirectConnection(conn);
-      });
-    });
-  }
-
-  _handleHubConnection(conn) {
-    conn.on('open', () => {
-      this.connections.set(conn.peer, conn);
-      this._emit('peer-connected', { peerId: conn.peer });
-    });
-
-    conn.on('data', (data) => {
-      this._handleHubMessage(data, conn);
-    });
-
-    conn.on('close', () => {
-      const user = this.users.get(conn.peer);
-      if (user) {
-        this._endPongSessionsForPeer(conn.peer);
-        if (this._activeArenaId) {
-          this._emit('arena-leave', { gameId: this._activeArenaId, peerId: conn.peer });
-        }
-        this.users.delete(conn.peer);
-        this.connections.delete(conn.peer);
-        this._broadcastFromHub(createMessage(MSG.LEAVE, { id: conn.peer, username: user.username }));
-        this._emit('user-list', this.getUserList());
-        this._emit('peer-disconnected', { peerId: conn.peer, username: user.username });
+  // PeernetJS owns discovery, membership transport and health. Application
+  // authority remains the fixed lobby hub; mesh peers never become authorities.
+  async _connectPeernet(settings = {}) {
+    if (this._peernet || this._destroyed) throw new Error('Lobby already started or destroyed');
+    const username = normalizeUsername(settings.username || 'Visitor');
+    const color = normalizeColor(settings.color);
+    const arenaCharacter = normalizeCharacterType(settings.arenaCharacter);
+    const runtime = createPeernetRuntime(this.lobbyId, username, this._peernetOptions);
+    this._peernet = runtime;
+    this._profile = { username, color, arenaCharacter };
+    runtime.client.on('message', ({ from, topic, payload, envelope }) => {
+      if (topic !== APP_TOPIC || !from || from === this.myId) return;
+      if (!validateAppPacket(payload, this.lobbyId)) return;
+      const identity = `${from}:${envelope.id}`;
+      if (this._recentEnvelopes.has(identity)) return;
+      if (this._recentEnvelopes.size >= 512) {
+        this._recentEnvelopes.delete(this._recentEnvelopes.keys().next().value);
+      }
+      this._recentEnvelopes.set(identity, true);
+      if (!this.connections.has(from)) return;
+      if (this.isHub) {
+        if (!this.users.has(from) && payload.type !== MSG.JOIN) return;
+        this._handleHubMessage(payload, { peer: from, send: msg => this._sendToPeer(from, msg) });
+      } else if (from === this.lobbyId) {
+        this._handleIncomingMessage(payload, { peer: from }, from);
       }
     });
-
-    conn.on('error', (err) => {
-      console.error('[RevealPeerJS] Hub connection error:', err);
+    runtime.client.on('protocol-error', () => this._emit('protocol-error', { reason: 'invalid-peernet-envelope' }));
+    runtime.client.on('status', ({ state, health }) => {
+      this._peernetHealth = health;
+      if (state === 'offline' || state === 'reconnecting') {
+        this._emit('disconnected', { peerId: this.lobbyId, reason: state });
+      }
+      if (state === 'online') {
+        if (this.myUser && runtime.transport.myId) {
+          const newId = runtime.transport.myId;
+          const newHub = runtime.transport.health().role === 'hub' && newId === this.lobbyId;
+          if (newId !== this.myId || newHub !== this.isHub) {
+            this.myId = newId;
+            this.isHub = newHub;
+            this.connections.clear();
+            this.users.clear();
+            this._lastHubSyncSeqByType.clear();
+            this._acceptedHubEpochById.clear();
+            this._retiredHubEpochs.clear();
+            this._activePollId = null;
+            this._activeArenaId = null;
+            this._activeArenaConfig = null;
+            this._latestArenaState = null;
+            this._pongSessions.clear();
+            this.myUser = { id: newId, ...this._profile, isHub: newHub, number: newHub ? 0 : -1 };
+            if (newHub) {
+              this._hubEpoch = createSessionId('hub');
+              this._hubSyncSeq = 0;
+              this.users.set(newId, { ...this.myUser, conn: null });
+            }
+            this._emit('connected', { isHub: newHub, user: this.myUser, recovered: true });
+          }
+        }
+        this._syncPeernetPeers();
+        if (!this.isHub) this._joinPeernetHub();
+      }
     });
+    const lobby = runtime.transport._ensureLobby();
+    lobby.addEventListener('peers', () => this._syncPeernetPeers());
+    const ok = await runtime.client.start();
+    if (!ok || !runtime.transport.myId) {
+      const error = new Error(runtime.client.health().lastError || 'PeernetJS connection unavailable');
+      this._emit('error', error);
+      await runtime.client.destroy();
+      this._peernet = null;
+      throw error;
+    }
+    this.myId = runtime.transport.myId;
+    this.isHub = runtime.transport.health().role === 'hub' && this.myId === this.lobbyId;
+    if (!this.isHub && !runtime.transport.peers.has(this.lobbyId)) {
+      await runtime.client.destroy();
+      this._peernet = null;
+      throw new Error('Verified hub connection missing');
+    }
+    this.myUser = { id: this.myId, ...this._profile, isHub: this.isHub, number: this.isHub ? 0 : -1 };
+    if (this.isHub) {
+      this.myUser.username = username.startsWith('Visitor') ? 'Visitor #1 (Hub)' : username;
+      this.users.set(this.myId, { ...this.myUser, conn: null });
+    }
+    this.connections.clear();
+    this._syncPeernetPeers();
+    this._emit('connected', { isHub: this.isHub, user: this.myUser });
+    if (this.isHub) this._emit('user-list', this.getUserList());
+    else this._joinPeernetHub();
+    return { isHub: this.isHub };
   }
 
-  _handleDirectConnection(conn) {
-    conn.on('open', () => {
-      this.connections.set(conn.peer, conn);
-    });
+  _joinPeernetHub() {
+    if (!this._peernet || this.isHub || !this.myId || !this.connections.has(this.lobbyId)) return;
+    this._sendToPeer(this.lobbyId, createMessage(MSG.JOIN, {
+      id: this.myId, ...this._profile, isHub: false,
+    }));
+  }
 
-    conn.on('data', (data) => {
-      this._handleIncomingMessage(data, conn, conn.peer);
-    });
+  _syncPeernetPeers() {
+    if (!this._peernet) return;
+    const { transport } = this._peernet;
+    const health = transport.health();
+    if (!health.connected) return;
+    const previous = new Set(this.connections.keys());
+    const peers = [...transport.peers.entries()]
+      .filter(([id, entry]) => id && id !== this.myId && entry?.conn?.open)
+      .slice(0, MAX_PEERS);
+    for (const [peerId] of peers) {
+      previous.delete(peerId);
+      if (!this.connections.has(peerId)) {
+        this.connections.set(peerId, { peer: peerId, open: true, send: msg => this._sendToPeer(peerId, msg) });
+        this._emit('peer-connected', { peerId });
+        if (!this.isHub && peerId === this.lobbyId) this._joinPeernetHub();
+      }
+    }
+    for (const peerId of previous) {
+      this.connections.delete(peerId);
+      const user = this.users.get(peerId);
+      if (this.isHub && user) {
+        this._endPongSessionsForPeer(peerId);
+        if (this._activeArenaId) this._emit('arena-leave', { gameId: this._activeArenaId, peerId });
+        this.users.delete(peerId);
+        this._broadcastFromHub(createMessage(MSG.LEAVE, { id: peerId, username: user.username }));
+        this._emit('user-list', this.getUserList());
+      }
+      this._emit('peer-disconnected', { peerId, username: user?.username });
+    }
+  }
 
-    conn.on('close', () => {
-      this.connections.delete(conn.peer);
-    });
+  /** Connect through pinned PeernetJS; the legacy PeerJS-only path is removed. */
+  connect(settings) {
+    return this._connectPeernet(settings);
   }
 
   /**
@@ -323,6 +279,7 @@ export class LobbyNetwork {
       case MSG.JOIN: {
         const peerId = fromConn.peer;
         if (!peerId || this.users.has(peerId)) break;
+        if (this.users.size >= MAX_PEERS + 1) break;
         this._visitorCounter++;
         // Always assign a unique name if user hasn't set one
         const requestedName = normalizeUsername(msg.payload.username);
@@ -359,6 +316,10 @@ export class LobbyNetwork {
 
         this._emit('user-list', this.getUserList());
         this._emit('peer-connected', { peerId, username: user.username });
+        if (this._activeArenaConfig) {
+          fromConn.send(this._createHubMessage(MSG.ARENA_START, this._activeArenaConfig));
+          if (this._latestArenaState) fromConn.send(this._createHubMessage(MSG.ARENA_STATE, this._latestArenaState));
+        }
         break;
       }
 
@@ -374,6 +335,7 @@ export class LobbyNetwork {
           private: false,
         };
         this.chatMessages.push(chatMsg);
+        if (this.chatMessages.length > 100) this.chatMessages.shift();
         // Relay to all
         this._broadcastFromHub(createMessage(MSG.CHAT, chatMsg));
         this._emit('chat', chatMsg);
@@ -535,6 +497,8 @@ export class LobbyNetwork {
 
       case MSG.CHAT: {
         this.chatMessages.push(msg.payload);
+        if (this.chatMessages.length > 100) this.chatMessages.shift();
+        if (this.chatMessages.length > 100) this.chatMessages.shift();
         this._emit('chat', msg.payload);
         break;
       }
@@ -618,14 +582,9 @@ export class LobbyNetwork {
    * Broadcast a message from hub to all connected visitors
    */
   _broadcastFromHub(msg, excludePeerId = null) {
-    for (const [peerId, conn] of this.connections) {
-      if (peerId !== excludePeerId && conn && conn.open) {
-        try {
-          conn.send(msg);
-        } catch (e) {
-          console.warn('[RevealPeerJS] Failed to send to', peerId, e);
-        }
-      }
+    if (!this.isHub || !this._peernet?.client.health().connected) return;
+    for (const peerId of this.connections.keys()) {
+      if (peerId !== excludePeerId && this.users.has(peerId)) this._sendToPeer(peerId, msg);
     }
   }
 
@@ -633,14 +592,8 @@ export class LobbyNetwork {
    * Send message to a specific peer
    */
   _sendToPeer(peerId, msg) {
-    const conn = this.connections.get(peerId);
-    if (conn && conn.open) {
-      try {
-        conn.send(msg);
-      } catch (e) {
-        console.warn('[RevealPeerJS] Failed to send to', peerId, e);
-      }
-    }
+    if (!this._peernet?.client.health().connected || !this.connections.has(peerId)) return false;
+    return this._peernet.client.send(peerId, APP_TOPIC, { ...msg, room: this.lobbyId });
   }
 
   _isKnownPeer(peerId) {
@@ -675,6 +628,7 @@ export class LobbyNetwork {
     const sender = this.users.get(senderId);
     const targetId = requestedPayload?.to;
     if (!sender || !this._isKnownPeer(targetId) || targetId === senderId) return null;
+    if (this._pongSessions.size >= 64) return null;
 
     const gameId = requestedPayload.gameId || createSessionId('pong');
     const session = {
@@ -757,10 +711,11 @@ export class LobbyNetwork {
     const acceptedEpoch = this._acceptedHubEpochById.get(hubId);
     if (acceptedEpoch && acceptedEpoch !== epoch) {
       this._retiredHubEpochs.add(`${hubId}:${acceptedEpoch}`);
+      if (this._retiredHubEpochs.size > 64) this._retiredHubEpochs.delete(this._retiredHubEpochs.values().next().value);
     }
     this._acceptedHubEpochById.set(hubId, epoch);
 
-    const key = `${msg.type}:${hubId}:${epoch}`;
+    const key = `${hubId}:${epoch}`;
     const lastSeq = this._lastHubSyncSeqByType.get(key) || 0;
     if (hubSync.seq <= lastSeq) return false;
 
@@ -1012,6 +967,8 @@ export class LobbyNetwork {
   startArena(gameConfig) {
     if (!this.isHub || !gameConfig?.gameId) return;
     this._activeArenaId = gameConfig.gameId;
+    this._activeArenaConfig = gameConfig;
+    this._latestArenaState = null;
     const msg = this._createHubMessage(MSG.ARENA_START, gameConfig);
     this._broadcastFromHub(msg);
     this._emit('arena-start', msg.payload);
@@ -1022,6 +979,7 @@ export class LobbyNetwork {
    */
   broadcastArenaState(state) {
     if (!this.isHub || state?.gameId !== this._activeArenaId) return;
+    this._latestArenaState = state;
     const msg = this._createHubMessage(MSG.ARENA_STATE, state);
     this._broadcastFromHub(msg);
     // Also emit locally for hub's own game
@@ -1122,22 +1080,12 @@ export class LobbyNetwork {
    * Public: Go offline / come back online
    */
   goOffline() {
-    if (this.peer && !this.peer.destroyed) {
-      if (this.isHub) {
-        // Hub can't really go offline without killing the lobby
-        // Just mark as offline
-        this.myUser._offline = true;
-      } else {
-        this.peer.disconnect();
-      }
-    }
+    if (this._peernet) this._peernet.client.stop();
+    this._emit('disconnected', { peerId: this.lobbyId, reason: 'offline' });
   }
 
   goOnline() {
-    if (this.peer && this.peer.disconnected) {
-      this.peer.reconnect();
-    }
-    this.myUser._offline = false;
+    if (this._peernet) this._peernet.client.reconnect();
   }
 
   /**
@@ -1145,18 +1093,9 @@ export class LobbyNetwork {
    */
   destroy() {
     this._destroyed = true;
-    if (this.peer) {
-      // Notify others we're leaving
-      if (!this.isHub) {
-        try {
-          this._sendToPeer(this.lobbyId, createMessage(MSG.LEAVE, {
-            id: this.myId,
-            username: this.myUser.username,
-          }));
-        } catch (e) { /* ignore */ }
-      }
-      this.peer.destroy();
-    }
+    if (this._peernet && !this.isHub) this._sendToPeer(this.lobbyId, createMessage(MSG.LEAVE, { id: this.myId, username: this.myUser?.username }));
+    if (this._peernet) this._peernet.client.destroy();
+    this._peernet = null;
     this.connections.clear();
     this.users.clear();
     this.listeners.clear();
