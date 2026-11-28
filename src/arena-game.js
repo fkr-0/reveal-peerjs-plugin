@@ -1029,6 +1029,7 @@ export class ArenaGame {
     if (results?.gameId !== this.gameId) return;
     this._leaveSent = true;
     this.running = false;
+    if (this.el) this.el.dataset.gameEnded = 'true';
 
     // Draw final frame
     this._draw();

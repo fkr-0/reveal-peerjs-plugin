@@ -2,6 +2,44 @@ import { test, expect } from '@playwright/test';
 import { ArenaGame } from '../src/arena-game.js';
 import { PongGame } from '../src/pong.js';
 
+const LIVE_PEERNET = process.env.RPJS_LIVE_PEERJS === '1';
+
+test('live PeernetJS hub/visitor Arena lifecycle converges and terminates', async ({ browser }) => {
+  test.skip(!LIVE_PEERNET, 'Set RPJS_LIVE_PEERJS=1 for live signaling and data-channel acceptance.');
+  const hubContext = await browser.newContext();
+  const visitorContext = await browser.newContext();
+  try {
+    const hub = await hubContext.newPage();
+    const visitor = await visitorContext.newPage();
+    const room = `/example/?multiplayer=arena-g2-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    await hub.goto(room);
+    await expect(hub.locator('#rpjs-btn-hub')).toBeVisible({ timeout: 30000 });
+    await visitor.goto(room);
+    await expect(visitor.locator('#rpjs-btn-hub')).toHaveCount(0);
+
+    await hub.locator('#rpjs-btn-lobby').click();
+    await visitor.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => visitor.locator('.rpjs-user-item').count(), { timeout: 30000 }).toBe(2);
+    await hub.locator('#rpjs-btn-hub').click();
+    await hub.locator('#rpjs-hub-arena').click();
+    await expect(hub.locator('.rpjs-arena-overlay')).toBeVisible();
+    await expect(visitor.locator('.rpjs-arena-overlay')).toBeVisible({ timeout: 15000 });
+    // Both real browser peers must render the hub's two-player roster.
+    await expect(hub.locator('.rpjs-arena-scoreboard-row')).toHaveCount(2);
+    await expect(visitor.locator('.rpjs-arena-scoreboard-row')).toHaveCount(2, { timeout: 15000 });
+    await expect(visitor.locator('#rpjs-arena-player-count')).toContainText('2');
+
+    await hub.locator('#rpjs-arena-exit').click();
+    await expect(visitor.locator('.rpjs-arena-overlay')).toHaveAttribute('data-game-ended', 'true', { timeout: 15000 });
+    await visitor.locator('.rpjs-arena-overlay').click();
+    await expect(visitor.locator('.rpjs-arena-overlay')).toHaveCount(0);
+    await expect(hub.locator('.rpjs-arena-overlay')).toHaveCount(0);
+  } finally {
+    await hubContext.close();
+    await visitorContext.close();
+  }
+});
+
 function arena(isHub) {
   const game = Object.create(ArenaGame.prototype);
   Object.assign(game, {
