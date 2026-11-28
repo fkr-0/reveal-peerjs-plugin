@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Peernet adversarial deterministic harness</title>
+    <script type="importmap">
+      { "imports": { "peerjs": "/e2e/fixtures/peerjs-stub.js" } }
+    </script>
+  </head>
+  <body>
+    <script type="module">
+      import { LobbyNetwork } from '/src/networking.js';
+      import { MSG, createMessage } from '/src/protocol.js';
+      window.__peernetAdversarial = { LobbyNetwork, MSG, createMessage };
+    </script>
+  </body>
+</html>
