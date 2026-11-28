@@ -46,6 +46,103 @@ async function installPeerJsSignaling(context) {
   return { traffic, registered };
 }
 
+// Capture only the real network object constructed by the production plugin.
+// In particular, sendRaw below goes through PeerJS DataConnection.send and its
+// native SCTP channel. The signaling mock never handles application data.
+async function captureRealLobbyNetworks(context) {
+  await context.addInitScript(() => {
+    window.__RPJS_TEST_NETWORK_HOOK__ = network => {
+      window.__rpjsActualNetwork = network;
+    };
+  });
+}
+
+async function sendActualPeerJsData(page, message) {
+  return page.evaluate(message => {
+    const network = window.__rpjsActualNetwork;
+    const connection = network?.connections.get(network.lobbyId);
+    if (!connection?.open) throw new Error('actual PeerJS hub DataConnection is not open');
+    connection.send(message);
+    return { peerId: connection.peer, open: connection.open };
+  }, message);
+}
+
+test('actual PeerJS DataConnection rejects forged visitor hub controls and attributes chat to connection', async ({ browser }) => {
+  const context = await browser.newContext();
+  await captureRealLobbyNetworks(context);
+  const signal = await installPeerJsSignaling(context);
+  const room = `g4-forgery-${Date.now()}`;
+  const errors = [];
+  async function join() {
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`/example/?room=${room}`);
+    await page.locator('#rpjs-btn-lobby').click();
+    await expect(page.locator('.rpjs-lobby-panel')).toBeVisible();
+    return page;
+  }
+  try {
+    const hub = await join();
+    const attacker = await join();
+    const victim = await join();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 20000 }).toBe(3);
+    await expect.poll(() => attacker.evaluate(() => window.__rpjsActualNetwork?.connections.get(window.__rpjsActualNetwork.lobbyId)?.open)).toBe(true);
+    const victimBefore = await victim.evaluate(() => {
+      const network = window.__rpjsActualNetwork;
+      return { followMode: network.followMode, activePollId: network._activePollId, messages: network.chatMessages.length };
+    });
+    for (const type of ['poll-start', 'poll-results', 'follow-mode', 'jump-slide', 'user-list']) {
+      const receipt = await sendActualPeerJsData(attacker, {
+        type, timestamp: Date.now(), payload: {
+          pollId: 'forged-poll', active: true, indexh: 99,
+          users: [{ id: 'forged-hub', username: '<img src=x onerror=alert(1)>' }],
+          epoch: 999, sessionId: 'forged-session', revision: 999,
+        },
+      });
+      expect(receipt.open).toBe(true);
+    }
+    await expect.poll(() => victim.evaluate(() => {
+      const network = window.__rpjsActualNetwork;
+      return { followMode: network.followMode, activePollId: network._activePollId, messages: network.chatMessages.length };
+    })).toEqual(victimBefore);
+    await expect(victim.locator('.rpjs-user-item').filter({ hasText: 'forged-hub' })).toHaveCount(0);
+    await expect(victim.locator('#rpjs-chat-messages img')).toHaveCount(0);
+
+    const attackerId = await attacker.evaluate(() => window.__rpjsActualNetwork.myId);
+    await sendActualPeerJsData(attacker, {
+      type: 'chat', timestamp: Date.now(),
+      payload: { from: 'forged-hub', username: '<img src=x onerror=alert(1)>', text: 'G4 real SCTP attribution <img src=x onerror=alert(1)>' },
+    });
+    await expect(victim.locator('#rpjs-chat-messages')).toContainText('G4 real SCTP attribution');
+    await expect(victim.locator('#rpjs-chat-messages img')).toHaveCount(0);
+    expect(await victim.evaluate(() => window.__rpjsActualNetwork.chatMessages.at(-1).from)).toBe(attackerId);
+    // Inject from the genuine hub's PeerJS DataConnection, then replay the
+    // same revision, an older revision and a wrong hub identity. Only the
+    // first authoritative poll-start may reach the visitor's event handler.
+    await victim.evaluate(() => {
+      window.__g4PollStarts = [];
+      window.__rpjsActualNetwork.on('poll-start', payload => window.__g4PollStarts.push(payload.pollId));
+    });
+    const victimId = await victim.evaluate(() => window.__rpjsActualNetwork.myId);
+    const sync = await hub.evaluate(() => {
+      const network = window.__rpjsActualNetwork;
+      return { hubId: network.myId, epoch: network._hubEpoch, seq: 10000 };
+    });
+    for (const hubSync of [sync, sync, { ...sync, seq: 9999 }, { ...sync, hubId: 'forged-hub', seq: 10001 }]) {
+      await hub.evaluate(({ victimId, hubSync }) => {
+        const network = window.__rpjsActualNetwork;
+        const connection = network.connections.get(victimId);
+        if (!connection?.open) throw new Error('real hub PeerJS DataConnection closed');
+        connection.send({ type: 'poll-start', timestamp: Date.now(), payload: { pollId: 'g4-valid-poll', question: 'verified', hubSync } });
+      }, { victimId, hubSync });
+    }
+    await expect.poll(() => victim.evaluate(() => window.__g4PollStarts)).toEqual(['g4-valid-poll']);
+    expect(signal.traffic.some(item => item.type === 'OFFER')).toBe(true);
+    expect(signal.traffic.some(item => item.type === 'ANSWER')).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});
+
 test('actual PeerJS signaling and LobbyNetwork.connect negotiate native two-tab WebRTC chat', async ({ browser }) => {
   const context = await browser.newContext();
   const signal = await installPeerJsSignaling(context);

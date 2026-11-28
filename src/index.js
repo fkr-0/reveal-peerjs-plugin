@@ -484,6 +484,12 @@ const RevealPeerJS = () => ({
 
     // ========== Connect! ==========
 
+    // Optional test instrumentation installed before the bundle loads. This
+    // observes the actual LobbyNetwork/DataConnection; it never substitutes
+    // signaling, connection state, or application messages.
+    if (typeof window.__RPJS_TEST_NETWORK_HOOK__ === 'function') {
+      window.__RPJS_TEST_NETWORK_HOOK__(network);
+    }
     network.connect(settings).catch(err => {
       console.error('[RevealPeerJS] Failed to connect:', err);
     });
