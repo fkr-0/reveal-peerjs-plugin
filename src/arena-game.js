@@ -177,6 +177,11 @@ export class ArenaGame {
     this.bullets = []; // { x, y, vx, vy, from, color, life }
     this.seed = 0;
     this.gameId = null;
+    this._revision = 0;
+    this._lastAppliedRevision = -1;
+    this._commandSequence = 0;
+    this._lastInputSequence = new Map();
+    this._lastShootSequence = new Map();
     this._random = createSeededRandom(1);
     this._entitySequence = 0;
     this.items = []; // { id, type, x, y, ttl }
@@ -255,6 +260,11 @@ export class ArenaGame {
     this._itemSpawnAt = 0;
     this._leaveSent = false;
     this.gameId = gameConfig.gameId;
+    this._revision = 0;
+    this._lastAppliedRevision = -1;
+    this._commandSequence = 0;
+    this._lastInputSequence.clear();
+    this._lastShootSequence.clear();
     this.seed = gameConfig.seed;
     this._random = createSeededRandom(this.seed);
     this._entitySequence = 0;
@@ -455,6 +465,7 @@ export class ArenaGame {
     // Send to hub
     this.network.sendArenaInput({
       gameId: this.gameId,
+      seq: ++this._commandSequence,
       x: me.x,
       y: me.y,
       angle: me.angle,
@@ -481,6 +492,7 @@ export class ArenaGame {
 
     const shootData = {
       gameId: this.gameId,
+      seq: ++this._commandSequence,
       x: me.x,
       y: me.y,
       angle: me.angle,
@@ -576,9 +588,10 @@ export class ArenaGame {
 
   _handleRemoteInput(input) {
     if (!this.isHub) return;
-    if (input.gameId && input.gameId !== this.gameId) return;
+    if (!this.running || !input || input.gameId !== this.gameId) return;
     const player = this.players.get(input.from);
     if (!player || player.eliminated) return;
+    if (!this._acceptCommandSequence(this._lastInputSequence, input)) return;
 
     const radius = player.radius || PLAYER_RADIUS;
     const targetX = clamp(Number.isFinite(input.x) ? input.x : player.x, radius, this.W - radius);
@@ -605,10 +618,11 @@ export class ArenaGame {
 
   _handleRemoteShoot(shoot) {
     if (!this.isHub) return;
-    if (shoot.gameId && shoot.gameId !== this.gameId) return;
+    if (!this.running || !shoot || shoot.gameId !== this.gameId) return;
     if (shoot.from === this.network.myId) return;
     const player = this.players.get(shoot.from);
     if (!player || player.eliminated) return;
+    if (!this._acceptCommandSequence(this._lastShootSequence, shoot)) return;
     const weaponCfg = this._weaponConfigFor(player);
     const now = Date.now();
     if (now - (player.lastShootTime || 0) < weaponCfg.cooldown) return;
@@ -641,18 +655,15 @@ export class ArenaGame {
 
   _handleRemoteHit(hit) {
     // The Hub already applied authoritative damage and visual feedback before
-    // publishing this event. Only followers consume the replicated hit.
+    // publishing this event. Damage/armor/elimination only converge via the
+    // monotonic full-state snapshot; hit notifications are visual hints.
     if (this.isHub) return;
-    if (hit.gameId && hit.gameId !== this.gameId) return;
-    // Apply hit from authoritative state
-    const player = this.players.get(hit.targetId);
-    if (player) {
-      player.hp = hit.hp;
-      player.armor = hit.armor || 0;
-      player.eliminated = hit.eliminated;
-    }
+    if (!this.running || !hit || hit.gameId !== this.gameId) return;
     // Add visual hit flash
-    this._hitFlashes.push({ x: hit.x, y: hit.y, time: 10, color: hit.color || '#fff' });
+    if (Number.isFinite(hit.x) && Number.isFinite(hit.y)) {
+      this._hitFlashes.push({ x: hit.x, y: hit.y, time: 10, color: hit.color || '#fff' });
+      if (this._hitFlashes.length > 32) this._hitFlashes.shift();
+    }
   }
 
   _hubBroadcastState() {
@@ -665,6 +676,7 @@ export class ArenaGame {
 
     this.network.broadcastArenaState({
       gameId: this.gameId,
+      revision: ++this._revision,
       players: playerStates,
       bullets: bulletStates,
       items: this.items,
@@ -681,7 +693,9 @@ export class ArenaGame {
 
   _handleStateUpdate(state) {
     if (this.isHub) return;
-    if (!state || state.gameId !== this.gameId) return;
+    if (!this.running || !state || state.gameId !== this.gameId) return;
+    if (!Number.isSafeInteger(state.revision) || state.revision <= this._lastAppliedRevision) return;
+    this._lastAppliedRevision = state.revision;
 
     const authoritativeIds = new Set(Object.keys(state.players || {}));
     for (const id of this.players.keys()) {
@@ -707,6 +721,13 @@ export class ArenaGame {
   }
 
   // ---------- Game loop ----------
+  _acceptCommandSequence(lastSeen, command) {
+    if (!Number.isSafeInteger(command.seq) || command.seq < 1) return false;
+    const prior = lastSeen.get(command.from) || 0;
+    if (command.seq <= prior) return false;
+    lastSeen.set(command.from, command.seq);
+    return true;
+  }
 
   _loop() {
     if (!this.running) return;

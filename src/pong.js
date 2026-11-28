@@ -78,7 +78,8 @@ export class PongGame {
 
     // Listen for opponent paddle moves
     this._onPongMove = (payload) => {
-      if (payload.gameId === this.gameId && payload.from === this.opponentPeerId) {
+      if (this.running && payload.gameId === this.gameId && payload.from === this.opponentPeerId &&
+          Number.isFinite(payload.y) && payload.y >= 0 && payload.y <= 1) {
         // Opponent's y position (0-1 normalized)
         const targetY = payload.y * this.H;
         if (this.isInitiator) {
@@ -91,6 +92,7 @@ export class PongGame {
     this.network.on('pong-move', this._onPongMove);
 
     this._onPongState = (payload) => {
+      if (!this.running || this.isInitiator) return;
       if (payload.gameId !== this.gameId) return;
       if (payload.from !== this.opponentPeerId) return;
       if (payload.to && payload.to !== this.network.myId) return;
@@ -307,8 +309,13 @@ export class PongGame {
   }
 
   _applyState(state) {
-    if (!state) return;
-    const frame = Number.isFinite(state.frame) ? state.frame : 0;
+    if (!state || !Number.isSafeInteger(state.frame) || state.frame < 0) return;
+    // Reject malformed snapshots atomically: one NaN coordinate can otherwise
+    // poison the rendering/simulation state until the next valid frame.
+    if (!state.ball || !['x', 'y', 'vx', 'vy'].every(k => Number.isFinite(state.ball[k]))) return;
+    if (!['leftY', 'rightY', 'currentSpeed', 'hitCount'].every(k => Number.isFinite(state[k]))) return;
+    if (!['scoreLeft', 'scoreRight'].every(k => Number.isSafeInteger(state[k]) && state[k] >= 0 && state[k] <= 10)) return;
+    const frame = state.frame;
     if (frame <= this._lastAppliedFrame) return;
     this._lastAppliedFrame = frame;
     if (state.ball) this.ball = { ...state.ball };

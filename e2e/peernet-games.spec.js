@@ -1,0 +1,79 @@
+import { test, expect } from '@playwright/test';
+import { ArenaGame } from '../src/arena-game.js';
+import { PongGame } from '../src/pong.js';
+
+function arena(isHub) {
+  const game = Object.create(ArenaGame.prototype);
+  Object.assign(game, {
+    isHub, running: true, gameId: 'round-new',
+    network: { myId: 'hub' }, players: new Map(), bullets: [],
+    items: [], zombies: [], _events: [], _hitFlashes: [],
+    _revision: 0, _lastAppliedRevision: -1,
+    _lastInputSequence: new Map(), _lastShootSequence: new Map(),
+    W: 800, H: 600, walls: [], _resolveWalls() {},
+  });
+  return game;
+}
+
+test('Arena follower fences reordered, duplicate and previous-game snapshots', () => {
+  const follower = arena(false);
+  const snapshot = (revision, gameId = 'round-new') => ({
+    gameId, revision, players: { hub: { x: revision, y: 100, hp: 100 } },
+  });
+  follower._handleStateUpdate(snapshot(4));
+  expect(follower.players.get('hub').x).toBe(4);
+  follower._handleStateUpdate(snapshot(3));
+  follower._handleStateUpdate(snapshot(4));
+  follower._handleStateUpdate(snapshot(100, 'round-old'));
+  follower._handleStateUpdate({ ...snapshot(5), revision: NaN });
+  expect(follower.players.get('hub').x).toBe(4);
+  follower._handleStateUpdate(snapshot(6));
+  expect(follower.players.get('hub').x).toBe(6);
+});
+
+test('Arena hub fences duplicate and wrong-game movement; ignores forged damage fields', () => {
+  const hub = arena(true);
+  const player = { x: 100, y: 100, radius: 10, angle: 0, hp: 100, armor: 0, eliminated: false };
+  hub.players.set('peer', player);
+  hub._moveSpeedFor = () => 10;
+  const input = { gameId: 'round-new', from: 'peer', seq: 1, x: 200, y: 100, hp: 0, eliminated: true };
+  hub._handleRemoteInput(input);
+  expect(player.x).toBeGreaterThan(100);
+  const acceptedX = player.x;
+  hub._handleRemoteInput({ ...input, x: 500 });
+  hub._handleRemoteInput({ ...input, seq: 9, gameId: 'round-old', x: 500 });
+  hub._handleRemoteInput({ ...input, seq: 0, x: 500 });
+  expect(player.x).toBe(acceptedX);
+  expect(player.hp).toBe(100);
+  expect(player.eliminated).toBe(false);
+  hub._handleRemoteInput({ ...input, seq: 2, x: 200 });
+  expect(player.x).toBeGreaterThan(acceptedX);
+});
+
+test('Arena late join converges from an authoritative full snapshot and removes ghosts', () => {
+  const follower = arena(false);
+  follower.players.set('ghost', { x: 1 });
+  follower._handleStateUpdate({ gameId: 'round-new', revision: 1, players: {
+    hub: { x: 20, y: 30, hp: 100 }, peer: { x: 40, y: 50, hp: 100 },
+  } });
+  expect([...follower.players.keys()].sort()).toEqual(['hub', 'peer']);
+  follower._handleStateUpdate({ gameId: 'round-new', revision: 2, players: {
+    hub: { x: 24, y: 30, hp: 100 },
+  } });
+  expect([...follower.players.keys()]).toEqual(['hub']);
+});
+
+test('Pong follower rejects malformed, repeated and reordered frames', () => {
+  const pong = Object.create(PongGame.prototype);
+  Object.assign(pong, { _lastAppliedFrame: -1, scoreLeft: 0, scoreRight: 0, _updateScore() {} });
+  const snapshot = frame => ({ frame, ball: { x: frame, y: 1, vx: 1, vy: 1 },
+    leftY: 100, rightY: 100, scoreLeft: 2, scoreRight: 1, currentSpeed: 4, hitCount: 2 });
+  pong._applyState(snapshot(5));
+  pong._applyState(snapshot(4));
+  pong._applyState({ ...snapshot(6), scoreLeft: Infinity });
+  pong._applyState({ ...snapshot(6), ball: { x: NaN, y: 1, vx: 1, vy: 1 } });
+  expect(pong.ball.x).toBe(5);
+  expect(pong._lastAppliedFrame).toBe(5);
+  pong._applyState(snapshot(7));
+  expect(pong.ball.x).toBe(7);
+});
