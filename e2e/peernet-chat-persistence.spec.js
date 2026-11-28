@@ -2,6 +2,135 @@ import { test, expect } from '@playwright/test';
 import { loadLocalState, saveLocalState, clearLocalState } from '../src/local-state.js';
 import { loadSettings, saveSettings } from '../src/settings.js';
 
+// Deterministic signaling boundary: actual PeerJS clients create their own
+// WebSockets and negotiate their own native RTCPeerConnections. Only the
+// PeerServer rendezvous messages are simulated here; no application payload
+// is relayed by this harness. External PeerServer is covered separately.
+async function installPeerJsSignaling(context) {
+  let nextId = 0;
+  const registered = new Map();
+  const pending = new Map();
+  const traffic = [];
+  await context.route('**/peerjs/id?**', route => route.fulfill({
+    status: 200, contentType: 'text/plain', body: `g3-visitor-${++nextId}`,
+  }));
+  await context.routeWebSocket('**/peerjs?**', socket => {
+    const url = new URL(socket.url());
+    const id = url.searchParams.get('id');
+    if (!id) { socket.close(); return; }
+    if (registered.has(id)) {
+      socket.send(JSON.stringify({ type: 'ID-TAKEN' }));
+      socket.close();
+      return;
+    }
+    registered.set(id, socket);
+    socket.onMessage(data => {
+      let msg;
+      try { msg = JSON.parse(data.toString()); } catch { return; }
+      if (msg.type === 'HEARTBEAT') return;
+      traffic.push({ from: id, to: msg.dst, type: msg.type });
+      const receiver = registered.get(msg.dst);
+      const packet = JSON.stringify({ ...msg, src: id });
+      if (receiver) receiver.send(packet);
+      else if (msg.type === 'OFFER') {
+        const queued = pending.get(msg.dst) || [];
+        queued.push(packet);
+        pending.set(msg.dst, queued);
+      }
+    });
+    socket.onClose(() => { if (registered.get(id) === socket) registered.delete(id); });
+    socket.send(JSON.stringify({ type: 'OPEN' }));
+    for (const packet of pending.get(id) || []) socket.send(packet);
+    pending.delete(id);
+  });
+  return { traffic, registered };
+}
+
+test('actual PeerJS signaling and LobbyNetwork.connect negotiate native two-tab WebRTC chat', async ({ browser }) => {
+  const context = await browser.newContext();
+  const signal = await installPeerJsSignaling(context);
+  const room = `g3-real-peerjs-${Date.now()}`;
+  const errors = [];
+  try {
+    const hub = await context.newPage();
+    hub.on('pageerror', error => errors.push(error.message));
+    await hub.goto(`/example/?room=${room}`);
+    await expect(hub.locator('#rpjs-btn-hub')).toBeVisible({ timeout: 15000 });
+    const visitor = await context.newPage();
+    visitor.on('pageerror', error => errors.push(error.message));
+    await visitor.goto(`/example/?room=${room}`);
+    await expect(visitor.locator('#rpjs-btn-hub')).toHaveCount(0, { timeout: 20000 });
+    await hub.locator('#rpjs-btn-lobby').click();
+    await visitor.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 20000 }).toBe(2);
+    await visitor.locator('#rpjs-chat-input').fill('G3 PeerJS <img src=x onerror=alert(1)>');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(hub.locator('#rpjs-chat-messages')).toContainText('G3 PeerJS <img', { timeout: 15000 });
+    await expect(hub.locator('#rpjs-chat-messages img')).toHaveCount(0);
+    expect(signal.traffic.some(item => item.type === 'OFFER')).toBe(true);
+    expect(signal.traffic.some(item => item.type === 'ANSWER')).toBe(true);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+});
+
+test('actual PeerJS signaling isolates rooms, private chat, and late-join public history', async ({ browser }) => {
+  const context = await browser.newContext();
+  const signal = await installPeerJsSignaling(context);
+  const room = `g3-scoped-${Date.now()}`;
+  async function join(name, suffix = '') {
+    const page = await context.newPage();
+    await page.goto(`/example/?room=${room}${suffix}`);
+    await page.locator('#rpjs-btn-lobby').click();
+    await expect(page.locator('.rpjs-lobby-panel')).toBeVisible();
+    return page;
+  }
+  try {
+    const hub = await join('hub');
+    await expect(hub.locator('#rpjs-btn-hub')).toBeVisible();
+    const alice = await join('alice');
+    const bob = await join('bob');
+    await expect.poll(() => hub.locator('.rpjs-user-item').count()).toBe(3);
+    await alice.locator('#rpjs-chat-input').fill('G3 public history');
+    await alice.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(bob.locator('#rpjs-chat-messages')).toContainText('G3 public history');
+
+    expect(signal.registered.size).toBe(3);
+    // The user list is authoritative UI state, not an injected recipient.
+    await alice.locator('.rpjs-user-item').filter({ hasText: /Visitor/ }).last().click();
+    await alice.locator('#rpjs-chat-input').fill('G3 private only');
+    await alice.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(bob.locator('#rpjs-chat-messages')).toContainText('G3 private only');
+    await expect(hub.locator('#rpjs-chat-messages')).not.toContainText('G3 private only');
+
+    const outsider = await join('outsider', '-different');
+    await expect(outsider.locator('#rpjs-btn-hub')).toBeVisible();
+    await expect(outsider.locator('#rpjs-chat-messages')).not.toContainText('G3 public history');
+    const late = await join('late');
+    await expect(late.locator('#rpjs-chat-messages')).toContainText('G3 public history');
+    await expect(late.locator('#rpjs-chat-messages')).not.toContainText('G3 private only');
+  } finally { await context.close(); }
+});
+
+test('public PeerJS signaling is a separate opt-in external integration check', async ({ browser }) => {
+  test.skip(process.env.RPJS_LIVE_PEERJS !== '1', 'External signaling requires RPJS_LIVE_PEERJS=1.');
+  const context = await browser.newContext();
+  const room = `g3-external-${Date.now()}`;
+  try {
+    const hub = await context.newPage();
+    await hub.goto(`/example/?room=${room}`);
+    await expect(hub.locator('#rpjs-btn-hub')).toBeVisible({ timeout: 30000 });
+    const visitor = await context.newPage();
+    await visitor.goto(`/example/?room=${room}`);
+    await expect(visitor.locator('#rpjs-btn-hub')).toHaveCount(0, { timeout: 30000 });
+    await hub.locator('#rpjs-btn-lobby').click();
+    await visitor.locator('#rpjs-btn-lobby').click();
+    await expect.poll(() => hub.locator('.rpjs-user-item').count(), { timeout: 30000 }).toBe(2);
+    await visitor.locator('#rpjs-chat-input').fill('G3 external real PeerServer');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(hub.locator('#rpjs-chat-messages')).toContainText('G3 external real PeerServer');
+  } finally { await context.close(); }
+});
+
 // Real Chromium WebRTC data channels with in-process SDP exchange. The exchange
 // is signaling only: application messages travel exclusively through SCTP.
 // This deliberately does not prove PeerJS's public signaling service works.
