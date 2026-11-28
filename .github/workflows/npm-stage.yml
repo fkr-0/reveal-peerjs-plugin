@@ -1,0 +1,119 @@
+name: Stage npm Release
+
+# This workflow never publishes a version directly. npm requires a maintainer
+# to approve each staged version with 2FA before it becomes publicly available.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing, reviewed release tag (for example v1.5.0)'
+        required: true
+        type: string
+
+concurrency:
+  group: npm-stage-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Rebuild and verify tagged release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Validate version tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable vMAJOR.MINOR.PATCH tag"
+            exit 1
+          fi
+
+      - name: Checkout reviewed release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check source syntax
+        run: pnpm check
+
+      - name: Build package
+        run: pnpm build
+
+      - name: Verify archive metadata and expected release tag
+        env:
+          RELEASE_EXPECT_TAG: ${{ inputs.release_tag }}
+        run: pnpm run release:artifacts
+
+      - name: Verify checksums
+        run: sha256sum --check release-artifacts/SHA256SUMS
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser acceptance
+        run: pnpm exec playwright test --project=chromium --reporter=line
+
+      - name: Upload checked release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-stage-candidate-${{ inputs.release_tag }}
+          path: |
+            dist/
+            release-artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  stage:
+    name: Stage npm package for 2FA review
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-stage
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download checked candidate (no repository code executed)
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-stage-candidate-${{ inputs.release_tag }}
+
+      - name: Setup Node.js and npm registry
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Install npm with staged-publishing support
+        run: npm install --global npm@11.15.0
+
+      - name: Reverify downloaded candidate
+        run: sha256sum --check release-artifacts/SHA256SUMS
+
+      - name: Stage release, requiring human 2FA approval on npmjs.com
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          # Bootstrap only: short-lived stage-only token. Remove this secret
+          # once npm trusts this GitHub workflow through OIDC.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: npm stage publish --access public "./release-artifacts/reveal-peerjs-${RELEASE_TAG#v}.tgz"
