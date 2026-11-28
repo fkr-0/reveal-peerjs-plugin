@@ -38,6 +38,8 @@ const RevealPeerJS = () => ({
     let hubMenu = null;
     let pongGame = null;
     let arenaGame = null;
+    let unreadChat = 0;
+    const lobbyButton = () => document.getElementById('rpjs-btn-lobby');
 
     // ========== Game lifecycle callbacks ==========
     const gameCallbacks = {
@@ -78,6 +80,11 @@ const RevealPeerJS = () => ({
         });
       }
       lobbyPanel.toggle();
+      if (lobbyPanel.isVisible()) {
+        unreadChat = 0;
+        lobbyButton()?.setAttribute('aria-label', 'Lobby & Chat');
+        lobbyPanel.updateChat();
+      }
     });
 
     network.on('pong-end', (payload) => {
@@ -162,8 +169,14 @@ const RevealPeerJS = () => ({
     network.on('chat', (msg) => {
       if (lobbyPanel) {
         if (lobbyPanel.isVisible()) {
-          lobbyPanel.addChatMessage(msg);
+          // Rebuild from the bounded network buffer: reconnect/replay cannot
+          // append an event twice to the DOM.
+          lobbyPanel.updateChat();
         }
+      }
+      if (!lobbyPanel?.isVisible() && msg?.from !== network.myId) {
+        unreadChat = Math.min(99, unreadChat + 1);
+        lobbyButton()?.setAttribute('aria-label', `Lobby & Chat (${unreadChat} unread)`);
       }
     });
 

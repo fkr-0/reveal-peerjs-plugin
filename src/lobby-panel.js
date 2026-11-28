@@ -4,6 +4,7 @@
 
 import { CHAT_ICON, CLOSE_ICON, SEND_ICON, CHEVRON_DOWN, LOBBY_ICON, PONG_ICON } from './icons.js';
 import { getCharacterConfig } from './arena-rules.js';
+import { loadLocalState, saveLocalState } from './local-state.js';
 
 export class LobbyPanel {
   constructor(network, settings, onVisibilityChange = null) {
@@ -19,6 +20,12 @@ export class LobbyPanel {
     this._dropdownKeyHandler = null;
     this._outsideClickHandler = null;
     this._panelKeyHandler = null;
+    this._roomScope = globalThis.location?.pathname || 'default';
+    this._draft = loadLocalState(this._roomScope, 'draft')?.text || '';
+  }
+
+  _safeColor(value, fallback = '#4fc3f7') {
+    return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
   }
 
   _escapeAttr(str) {
@@ -71,13 +78,15 @@ export class LobbyPanel {
           </button>
           <div class="rpjs-target-dropdown-list" id="rpjs-target-dropdown" role="menu" aria-label="Message target"></div>
         </div>
-        <input type="text" class="rpjs-chat-input" id="rpjs-chat-input" placeholder="Type a message..." autocomplete="off" aria-label="Chat message">
+        <input type="text" class="rpjs-chat-input" id="rpjs-chat-input" placeholder="Type a message..." autocomplete="off" maxlength="1000" aria-label="Chat message">
         <button class="rpjs-send-btn" id="rpjs-send-btn" type="submit" aria-label="Send message" disabled>${SEND_ICON}</button>
       </form>
     `;
 
     document.body.appendChild(this.el);
+    this.el.querySelector('#rpjs-chat-input').value = this.chatTarget ? '' : this._draft;
     this._bindEvents();
+    this._updateSendState();
     this.updateUsers();
     this.updateChat();
   }
@@ -114,6 +123,10 @@ export class LobbyPanel {
     });
     input.addEventListener('input', () => {
       this._updateSendState();
+      if (!this.chatTarget) {
+        this._draft = input.value.slice(0, 1000);
+        saveLocalState(this._roomScope, 'draft', { text: this._draft });
+      }
     });
 
     // Target dropdown toggle
@@ -287,7 +300,16 @@ export class LobbyPanel {
     const text = input.value.trim();
     if (!text) return;
 
+    if (!this.network.myId || (this.chatTarget && !this.network.getUserList().some(u => u.id === this.chatTarget))) {
+      this._addSystemMessage('Message not sent: connection or recipient unavailable.');
+      return;
+    }
+
     this.network.sendChat(text, this.chatTarget);
+    if (!this.chatTarget) {
+      this._draft = '';
+      saveLocalState(this._roomScope, 'draft', { text: '' });
+    }
     input.value = '';
     this._updateSendState();
     input.focus();
@@ -340,7 +362,7 @@ export class LobbyPanel {
       html += `
         <button class="rpjs-target-dropdown-item" type="button" role="menuitemradio"
                 aria-checked="${this.chatTarget === u.id ? 'true' : 'false'}" data-target="${this._escapeAttr(u.id)}">
-          <span class="rpjs-user-dot" style="background:${u.color}"></span>
+          <span class="rpjs-user-dot" style="background:${this._safeColor(u.color)}"></span>
           <span>${this._escapeHtml(u.username)}${u.isHub ? ' [Hub]' : ''}</span>
         </button>
       `;
@@ -360,7 +382,14 @@ export class LobbyPanel {
   }
 
   setChatTarget(peerId) {
+    const input = this.el?.querySelector('#rpjs-chat-input');
+    if (input && !this.chatTarget) {
+      this._draft = input.value.slice(0, 1000);
+      saveLocalState(this._roomScope, 'draft', { text: this._draft });
+    }
     this.chatTarget = peerId;
+    if (input) input.value = peerId ? '' : this._draft;
+    this._updateSendState();
     const btn = this.el?.querySelector('#rpjs-target-btn');
     if (btn) {
       btn.className = `rpjs-target-btn ${peerId ? 'rpjs-private-active' : ''}`;
@@ -384,7 +413,7 @@ export class LobbyPanel {
       <div class="rpjs-user-row ${isSelf ? 'rpjs-user-row-self' : ''}" role="listitem">
         <button class="rpjs-user-item" type="button" data-peer-id="${this._escapeAttr(u.id)}"
                 aria-label="${isSelf ? 'You' : `Message ${this._escapeAttr(u.username)}`}" ${isSelf ? 'disabled' : ''}>
-          <span class="rpjs-user-dot" style="background:${u.color}" aria-hidden="true"></span>
+          <span class="rpjs-user-dot" style="background:${this._safeColor(u.color)}" aria-hidden="true"></span>
           <span class="rpjs-user-name">${this._escapeHtml(u.username)}</span>
           <span class="rpjs-user-character-tag" title="Arena character: ${character.label}" aria-label="${character.label}">${character.glyph}</span>
           ${u.isHub ? '<span class="rpjs-user-hub-tag">HOST</span>' : ''}
@@ -544,13 +573,13 @@ export class LobbyPanel {
       if (m.private) {
         return `<div class="rpjs-chat-msg rpjs-chat-msg-private">
           <span class="rpjs-chat-private-label">[PM]</span>
-          <span class="rpjs-chat-identity-dot" style="background:${m.color || '#ce93d8'}" aria-hidden="true"></span>
+          <span class="rpjs-chat-identity-dot" style="background:${this._safeColor(m.color, '#ce93d8')}" aria-hidden="true"></span>
           <span class="rpjs-chat-username">${this._escapeHtml(m.username)}</span>
           <span class="rpjs-chat-text">${this._escapeHtml(m.text)}</span>
         </div>`;
       }
       return `<div class="rpjs-chat-msg">
-        <span class="rpjs-chat-identity-dot" style="background:${m.color || '#4fc3f7'}" aria-hidden="true"></span>
+        <span class="rpjs-chat-identity-dot" style="background:${this._safeColor(m.color)}" aria-hidden="true"></span>
         <span class="rpjs-chat-username">${this._escapeHtml(m.username)}</span>
         <span class="rpjs-chat-text">${this._escapeHtml(m.text)}</span>
       </div>`;
@@ -567,7 +596,7 @@ export class LobbyPanel {
     msgEl.className = `rpjs-chat-msg ${msg.private ? 'rpjs-chat-msg-private' : ''}`;
     msgEl.innerHTML = `
       ${msg.private ? '<span class="rpjs-chat-private-label">[PM]</span>' : ''}
-      <span class="rpjs-chat-identity-dot" style="background:${msg.color || '#4fc3f7'}" aria-hidden="true"></span>
+      <span class="rpjs-chat-identity-dot" style="background:${this._safeColor(msg.color)}" aria-hidden="true"></span>
       <span class="rpjs-chat-username">${this._escapeHtml(msg.username)}</span>
       <span class="rpjs-chat-text">${this._escapeHtml(msg.text)}</span>
     `;

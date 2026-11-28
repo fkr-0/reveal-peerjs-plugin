@@ -4,6 +4,7 @@
 
 import { CLOSE_ICON } from './icons.js';
 import { saveSettings } from './settings.js';
+import { clearLocalState } from './local-state.js';
 import { CHARACTER_TYPES, getCharacterConfig, normalizeCharacterType } from './arena-rules.js';
 import { activateModal } from './ui-a11y.js';
 
@@ -110,6 +111,7 @@ export class SettingsModal {
         </div>
 
         <div class="rpjs-field-error" id="rpjs-settings-error" role="alert" aria-live="polite"></div>
+        <button id="rpjs-clear-local-data" type="button">Clear local preferences and public draft</button>
         <button class="rpjs-save-btn" id="rpjs-settings-save" type="button">Save & Apply</button>
       </div>
     `;
@@ -158,6 +160,12 @@ export class SettingsModal {
     // Save
     this.el.querySelector('#rpjs-settings-save').addEventListener('click', () => {
       this._save();
+    });
+    this.el.querySelector('#rpjs-clear-local-data').addEventListener('click', () => {
+      const cleared = clearLocalState(globalThis.location?.pathname || 'default');
+      this.el.querySelector('#rpjs-settings-error').textContent = cleared
+        ? 'Local preferences and public draft cleared. Reload to use defaults.'
+        : 'Local storage is unavailable; nothing could be cleared.';
     });
   }
 
