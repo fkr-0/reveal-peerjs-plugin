@@ -2,6 +2,103 @@ import { test, expect } from '@playwright/test';
 import { loadLocalState, saveLocalState, clearLocalState } from '../src/local-state.js';
 import { loadSettings, saveSettings } from '../src/settings.js';
 
+// Real Chromium WebRTC data channels with in-process SDP exchange. The exchange
+// is signaling only: application messages travel exclusively through SCTP.
+// This deliberately does not prove PeerJS's public signaling service works.
+async function openRtcPeer(context, id, hub = false) {
+  const page = await context.newPage();
+  await page.goto('/e2e/fixtures/hub-sync-harness.html?rtc-room');
+  await page.evaluate(async ({ id, hub }) => {
+    const { LobbyNetwork } = await import('/src/networking.js');
+    const { LobbyPanel } = await import('/src/lobby-panel.js');
+    const network = new LobbyNetwork();
+    network.lobbyId = 'rtc-hub';
+    network.myId = id;
+    network.isHub = hub;
+    network.myUser = { id, username: id, color: '#4fc3f7', isHub: hub, number: hub ? 0 : 1 };
+    if (hub) network.users.set(id, { ...network.myUser, conn: null });
+    const panel = new LobbyPanel(network, { goOffline: false });
+    panel.show();
+    network.on('chat', () => panel.updateChat());
+    network.on('user-list', () => panel.updateUsers());
+    const rtc = new RTCPeerConnection({ iceServers: [] });
+    window.__rtcPeer = { rtc, network, panel, channels: [] };
+  }, { id, hub });
+  return page;
+}
+
+async function connectRtcPeers(hub, visitor) {
+  await hub.evaluate(() => {
+    const state = window.__rtcPeer;
+    state.rtc.ondatachannel = ({ channel }) => {
+      const conn = {
+        peer: 'alice', open: false,
+        callbacks: new Map(),
+        on(name, callback) { this.callbacks.set(name, callback); },
+        send(payload) { channel.send(JSON.stringify(payload)); },
+      };
+      channel.onmessage = ({ data }) => conn.callbacks.get('data')?.(JSON.parse(data));
+      channel.onopen = () => { conn.open = true; conn.callbacks.get('open')?.(); };
+      channel.onclose = () => { conn.open = false; conn.callbacks.get('close')?.(); };
+      state.channels.push(channel);
+      state.network._handleHubConnection(conn);
+    };
+  });
+  await visitor.evaluate(() => {
+    const state = window.__rtcPeer;
+    const channel = state.rtc.createDataChannel('peerjs-data');
+    const conn = {
+      peer: 'rtc-hub', open: false,
+      callbacks: new Map(),
+      on(name, callback) { this.callbacks.set(name, callback); },
+      send(payload) { channel.send(JSON.stringify(payload)); },
+    };
+    channel.onmessage = ({ data }) => state.network._handleIncomingMessage(JSON.parse(data), conn, 'rtc-hub');
+    channel.onopen = () => {
+      conn.open = true;
+      state.network.connections.set('rtc-hub', conn);
+      conn.send({ type: 'join', payload: { username: 'alice', color: '#4fc3f7' } });
+    };
+    channel.onclose = () => { conn.open = false; };
+    state.channels.push(channel);
+  });
+  const offer = await visitor.evaluate(async () => {
+    const pc = window.__rtcPeer.rtc;
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(resolve => pc.iceGatheringState === 'complete' ? resolve() : pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') resolve();
+    }));
+    return pc.localDescription.toJSON();
+  });
+  const answer = await hub.evaluate(async offer => {
+    const pc = window.__rtcPeer.rtc;
+    await pc.setRemoteDescription(offer);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await new Promise(resolve => pc.iceGatheringState === 'complete' ? resolve() : pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') resolve();
+    }));
+    return pc.localDescription.toJSON();
+  }, offer);
+  await visitor.evaluate(answer => window.__rtcPeer.rtc.setRemoteDescription(answer), answer);
+  await expect.poll(() => hub.evaluate(() => window.__rtcPeer.network.users.has('alice'))).toBe(true);
+}
+
+test('real in-browser WebRTC/SCTP peer transport delivers chat to hub and rejects markup', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const hub = await openRtcPeer(context, 'rtc-hub', true);
+    const visitor = await openRtcPeer(context, 'alice');
+    await connectRtcPeers(hub, visitor);
+    await visitor.locator('#rpjs-chat-input').fill('RTC <img src=x onerror=alert(1)>');
+    await visitor.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+    await expect(hub.locator('#rpjs-chat-messages')).toContainText('RTC <img');
+    await expect(hub.locator('#rpjs-chat-messages img')).toHaveCount(0);
+    expect(await hub.evaluate(() => window.__rtcPeer.rtc.connectionState)).toBe('connected');
+    await visitor.evaluate(() => window.__rtcPeer.rtc.close());
+    await expect.poll(() => visitor.evaluate(() => window.__rtcPeer.rtc.connectionState)).toBe('closed');
+  } finally { await context.close(); }
+});
+
 // Separate real Chromium documents; the relay is deliberately deterministic and
 // does not claim to exercise PeerJS signaling or a deployed signaling server.
 async function openBrowserPeer(context, id, username, room = 'room-a') {
