@@ -2,6 +2,101 @@ import { test, expect } from '@playwright/test';
 import { loadLocalState, saveLocalState, clearLocalState } from '../src/local-state.js';
 import { loadSettings, saveSettings } from '../src/settings.js';
 
+// Separate real Chromium documents; the relay is deliberately deterministic and
+// does not claim to exercise PeerJS signaling or a deployed signaling server.
+async function openBrowserPeer(context, id, username, room = 'room-a') {
+  const page = await context.newPage();
+  await page.goto(`/e2e/fixtures/hub-sync-harness.html?room=${room}`);
+  await page.waitForFunction(() => !!window.__rpjsHubSync);
+  await page.evaluate(async ({ id, username }) => {
+    const { LobbyPanel } = await import('/src/lobby-panel.js');
+    const network = {
+      myId: id,
+      myUser: { id, username, color: '#4fc3f7' },
+      chatMessages: [],
+      users: [],
+      sent: [],
+      getUserList() { return this.users; },
+      sendChat(text, target) { this.sent.push({ text, target }); },
+    };
+    const panel = new LobbyPanel(network, { goOffline: false });
+    panel.show();
+    window.__chatPeer = { network, panel };
+  }, { id, username });
+  return page;
+}
+
+async function setBrowserPeers(pages, users) {
+  await Promise.all(pages.map(page => page.evaluate(users => {
+    window.__chatPeer.network.users = users;
+    window.__chatPeer.panel.updateUsers();
+  }, users)));
+}
+
+async function relayBrowserChat(sender, recipients, { duplicate = false } = {}) {
+  const { text, target } = await sender.evaluate(() => window.__chatPeer.network.sent.shift());
+  const author = await sender.evaluate(() => window.__chatPeer.network.myUser);
+  const message = { from: author.id, username: author.username, color: author.color, text, private: !!target, to: target };
+  for (const recipient of recipients) {
+    const id = await recipient.evaluate(() => window.__chatPeer.network.myId);
+    if (target && id !== target && id !== author.id) continue;
+    await recipient.evaluate(({ message, duplicate }) => {
+      const peer = window.__chatPeer;
+      peer.network.chatMessages.push(message);
+      if (duplicate) peer.network.chatMessages.push(message);
+      peer.panel.updateChat();
+    }, { message, duplicate });
+  }
+}
+
+test.describe('real Chromium documents with deterministic in-test relay', () => {
+  test('public, private, late join and markup remain isolated between browser peers', async ({ browser }) => {
+    const context = await browser.newContext();
+    try {
+      const hub = await openBrowserPeer(context, 'hub', 'Hub');
+      const alice = await openBrowserPeer(context, 'alice', 'Alice');
+      const bob = await openBrowserPeer(context, 'bob', 'Bob');
+      const users = ['hub', 'alice', 'bob'].map(id => ({ id, username: id, color: '#4fc3f7', isHub: id === 'hub' }));
+      await setBrowserPeers([hub, alice, bob], users);
+
+      await alice.locator('#rpjs-chat-input').fill('public <img src=x onerror=alert(1)>');
+      await alice.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+      await relayBrowserChat(alice, [hub, alice, bob]);
+      await expect(bob.locator('.rpjs-chat-text')).toHaveText('public <img src=x onerror=alert(1)>');
+      await expect(bob.locator('.rpjs-chat-text img')).toHaveCount(0);
+
+      await alice.locator('[data-peer-id="bob"].rpjs-user-item').click();
+      await alice.locator('#rpjs-chat-input').fill('only Bob');
+      await alice.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+      await relayBrowserChat(alice, [hub, alice, bob]);
+      await expect(bob.locator('.rpjs-chat-msg-private')).toContainText('only Bob');
+      await expect(hub.locator('#rpjs-chat-messages')).not.toContainText('only Bob');
+
+      const late = await openBrowserPeer(context, 'late', 'Late');
+      await setBrowserPeers([hub, alice, bob, late], [...users, { id: 'late', username: 'late', color: '#4fc3f7' }]);
+      await late.evaluate(history => {
+        window.__chatPeer.network.chatMessages = history;
+        window.__chatPeer.panel.updateChat();
+      }, await hub.evaluate(() => window.__chatPeer.network.chatMessages));
+      await expect(late.locator('#rpjs-chat-messages')).toContainText('public <img');
+      await expect(late.locator('#rpjs-chat-messages')).not.toContainText('only Bob');
+    } finally { await context.close(); }
+  });
+
+  test('offline sending is rejected without silently clearing the pending input', async ({ browser }) => {
+    const context = await browser.newContext();
+    try {
+      const page = await openBrowserPeer(context, 'alice', 'Alice');
+      await page.evaluate(() => { window.__chatPeer.network.myId = null; });
+      await page.locator('#rpjs-chat-input').fill('retain me');
+      await page.locator('#rpjs-chat-form').evaluate(form => form.requestSubmit());
+      await expect(page.locator('.rpjs-chat-system')).toContainText('not sent');
+      await expect(page.locator('#rpjs-chat-input')).toHaveValue('retain me');
+      expect(await page.evaluate(() => window.__chatPeer.network.sent)).toEqual([]);
+    } finally { await context.close(); }
+  });
+});
+
 test.describe('bounded client-only storage', () => {
   let data;
   test.beforeEach(() => {
