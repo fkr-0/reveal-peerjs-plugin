@@ -117,4 +117,4 @@ jobs:
       - name: Publish reviewed archive using GitHub OIDC
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: npm publish --access public "./release-artifacts/reveal-peerjs-${RELEASE_TAG#v}.tgz"
+        run: npm publish --ignore-scripts --access public "./release-artifacts/reveal-peerjs-${RELEASE_TAG#v}.tgz"

@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-02
+
+### Changed
+
+- Added a dedicated GitHub Actions OIDC publishing workflow with manual environment approval, separate build and publishing jobs, browser acceptance, and artifact checksum verification.
+- Added canonical repository metadata for npm provenance.
+- Disabled package lifecycle scripts in the privileged publishing step.
+- No plugin runtime changes in this patch release.
+
 ## [1.5.0] - 2026-11-28
 
 ### Added

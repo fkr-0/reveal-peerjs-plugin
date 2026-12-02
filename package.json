@@ -1,6 +1,6 @@
 {
   "name": "reveal-peerjs",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Reveal.js plugin for synchronized peer collaboration via PeernetJS and WebRTC",
   "type": "module",
   "main": "dist/reveal-peerjs.js",
@@ -33,5 +33,9 @@
   "dependencies": {
     "peerjs": "^1.5.4"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fkr-0/reveal-peerjs-plugin.git"
+  }
 }
