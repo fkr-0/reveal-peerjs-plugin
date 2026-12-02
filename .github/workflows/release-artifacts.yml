@@ -37,7 +37,7 @@ jobs:
       - name: Build UMD and ESM bundles
         run: pnpm build
 
-      - name: Verify npm tarball and write hashes
+      - name: Verify release tarball and write hashes
         run: pnpm run release:artifacts
 
       - name: Verify artifact checksum manifest

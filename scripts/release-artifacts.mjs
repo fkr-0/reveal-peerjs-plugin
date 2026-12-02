@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-// Build gate for the real npm distributable, not only the source-tree bundle.
+// Build gate for the real downloadable distributable, not only the source-tree bundle.
 // Run after "pnpm build"; its outputs are ignored locally and uploaded by CI.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { mkdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -35,19 +35,17 @@ function fileEvidence(relativePath) {
 }
 
 const bundles = expectedBuildFiles.map(fileEvidence);
-const packOutput = execFileSync('npm', [
-  'pack', '--ignore-scripts', '--pack-destination', outputDir,
-], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const archiveName = packOutput.split(/\r?\n/).at(-1);
-const expectedArchiveName = `reveal-peerjs-${version}.tgz`;
-if (archiveName !== expectedArchiveName) {
-  throw new Error(`Unexpected npm package name: ${archiveName} (wanted ${expectedArchiveName})`);
-}
-const archivePath = join(outputDir, basename(archiveName));
+const archiveName = `reveal-peerjs-${version}.tgz`;
+const archivePath = join(outputDir, archiveName);
+// Do not accept a stale archive if packing fails.
+rmSync(archivePath, { force: true });
+execFileSync('pnpm', ['pack', '--pack-destination', outputDir], {
+  cwd: root, stdio: 'inherit',
+});
 const archivedPaths = new Set(execFileSync('tar', ['-tzf', archivePath], { encoding: 'utf8' }).split(/\r?\n/));
 for (const path of ['package/package.json', 'package/CHANGELOG.md',
   ...expectedBuildFiles.map(p => `package/${p}`)]) {
-  if (!archivedPaths.has(path)) throw new Error(`npm tarball is missing ${path}`);
+  if (!archivedPaths.has(path)) throw new Error(`release tarball is missing ${path}`);
 }
 const archivedPackage = JSON.parse(execFileSync('tar', [
   '-xOzf', archivePath, 'package/package.json',

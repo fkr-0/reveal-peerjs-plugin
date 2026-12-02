@@ -22,8 +22,7 @@
     "test:e2e:headed": "playwright test --headed",
     "test:smoke": "playwright test e2e/smoke.spec.js",
     "test:ui-audit": "node scripts/ui-audit.mjs",
-    "check": "node scripts/check-source-syntax.js",
-    "preinstall": "npx only-allow pnpm"
+    "check": "node scripts/check-source-syntax.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.48.0",
@@ -37,5 +36,6 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fkr-0/reveal-peerjs-plugin.git"
-  }
+  },
+  "private": true
 }

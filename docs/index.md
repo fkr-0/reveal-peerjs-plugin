@@ -8,15 +8,13 @@ This page is the practical companion to the main README, focused on quick setup 
 
 ## Usage Instructions
 
-### npm install
+### Download and use locally
 
-```bash
-npm install reveal-peerjs
-```
+Download the ESM bundle into `dist/` from the [project site](https://reveal-peerjs.fkr.dev/dist/reveal-peerjs.es.js) or use [version-specific CI artifacts](https://github.com/fkr-0/reveal-peerjs-plugin/actions/workflows/release-artifacts.yml).
 
 ```js
 import Reveal from 'reveal.js';
-import RevealPeerJS from 'reveal-peerjs';
+import RevealPeerJS from './dist/reveal-peerjs.es.js';
 
 Reveal.initialize({
   hash: true,
@@ -27,7 +25,7 @@ Reveal.initialize({
 ### Script include
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/reveal-peerjs@latest/dist/reveal-peerjs.js"></script>
+<script src="https://reveal-peerjs.fkr.dev/dist/reveal-peerjs.js"></script>
 <script>
   Reveal.initialize({ plugins: [RevealPeerJS] });
 </script>

@@ -55,7 +55,7 @@ Reveal.initialize({
 
 **Solution:** Make sure you're using Reveal.js 5.x:
 ```html
-<script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/hakimel/reveal.js@5.1.0/dist/reveal.js"></script>
 ```
 
 ## Testing Without Reveal.js
@@ -64,7 +64,7 @@ Use the test-loading.html file to verify the plugin loads correctly:
 
 ```bash
 # Start dev server
-npm run dev-server
+pnpm run dev-server
 
 # Open in browser
 http://localhost:8080/test-loading.html
@@ -112,7 +112,7 @@ If the dev server has issues serving files:
    pkill -f "node scripts/dev-server"
 
    # Start fresh
-   npm run dev-server
+   pnpm run dev-server
    ```
 
 3. **Verify file structure:**

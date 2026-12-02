@@ -5,12 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Removed external registry publishing workflows and credentials; distribute directly through the project site and GitHub CI artifacts.
+- Marked the package private to prevent accidental registry publication; use pnpm for local archive creation.
+
 ## [1.5.1] - 2026-12-02
 
 ### Changed
 
 - Added a dedicated GitHub Actions OIDC publishing workflow with manual environment approval, separate build and publishing jobs, browser acceptance, and artifact checksum verification.
-- Added canonical repository metadata for npm provenance.
+- Added canonical repository metadata.
 - Disabled package lifecycle scripts in the privileged publishing step.
 - No plugin runtime changes in this patch release.
 
@@ -37,7 +44,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Prevented disconnected peers from remaining marked as online and their unsent chat input from being discarded.
 - Prevented fabricated or unregistered transport connections from impersonating current members or injecting Hub controls.
 - Fixed stale Arena/Pong snapshots and outdated test fixtures that bypassed the newer game/session protocol.
-- Fixed CI test installation that incorrectly used `npm ci` despite having no npm lockfile.
+- Fixed CI test installation to use the authoritative pnpm lockfile.
 
 ### Compatibility and verification
 
@@ -101,7 +108,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Arena startup now resets all transient round state and deduplicates the participant list before generating spawn points.
 - The local example and Playwright suite now load Reveal.js from the pinned development dependency instead of an external CDN.
 - Upgraded Vite to 8.1.5 and moved production minification to Vite's current default pipeline, removing the vulnerable legacy esbuild toolchain.
-- Removed the redundant npm lockfile; the enforced pnpm workflow now has one authoritative dependency lock.
+- Removed the redundant dependency lockfile; pnpm is now the sole authoritative dependency lock.
 - Removed the redundant direct Playwright dependency; `@playwright/test` remains the single test-runner dependency.
 
 ### Fixed

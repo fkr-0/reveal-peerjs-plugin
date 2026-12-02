@@ -2,7 +2,6 @@
 
 > Real-time peer collaboration plugin for Reveal.js presentations
 
-[![npm](https://img.shields.io/npm/v/reveal-peerjs)](https://www.npmjs.com/package/reveal-peerjs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Transform any Reveal.js slideshow into an interactive, collaborative experience. RevealPeerJS connects all viewers through a shared lobby where they can chat, respond to polls, and play games—all without a backend server.
@@ -44,21 +43,15 @@ The first visitor becomes the **Hub** with special powers:
 
 ## 🚀 Installation
 
-### npm
-
-```bash
-npm install reveal-peerjs
-```
-
-### CDN
+### Hosted bundle (current build)
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/reveal-peerjs@latest/dist/reveal-peerjs.js"></script>
+<script src="https://reveal-peerjs.fkr.dev/dist/reveal-peerjs.js"></script>
 ```
 
 ### Direct Download
 
-Download `dist/reveal-peerjs.js` and include it in your project.
+Download the UMD or ESM bundle from [the project site](https://reveal-peerjs.fkr.dev/) or obtain a version-specific archive and checksums from [Release Artifacts](https://github.com/fkr-0/reveal-peerjs-plugin/actions/workflows/release-artifacts.yml). CI artifacts have a 90-day retention period. Keep a local verified copy for reproducible deployments. No registry account is needed.
 
 ## 📖 Usage
 
@@ -68,8 +61,8 @@ Download `dist/reveal-peerjs.js` and include it in your project.
 <!DOCTYPE html>
 <html>
 <head>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/theme/black.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/hakimel/reveal.js@5.1.0/dist/reveal.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/hakimel/reveal.js@5.1.0/dist/theme/black.css">
 </head>
 <body>
   <div class="reveal">
@@ -78,7 +71,7 @@ Download `dist/reveal-peerjs.js` and include it in your project.
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/hakimel/reveal.js@5.1.0/dist/reveal.js"></script>
   <script src="dist/reveal-peerjs.js"></script>
   <script>
     Reveal.initialize({
@@ -93,7 +86,7 @@ Download `dist/reveal-peerjs.js` and include it in your project.
 
 ```javascript
 import Reveal from 'reveal.js';
-import RevealPeerJS from 'reveal-peerjs';
+import RevealPeerJS from './dist/reveal-peerjs.es.js';
 
 Reveal.initialize({
   plugins: [RevealPeerJS]
@@ -196,13 +189,13 @@ The Hub owns character validation, movement limits, weapon statistics, item pick
 ### Clone & Install
 
 ```bash
-git clone https://github.com/yourusername/reveal-peerjs-plugin.git
+git clone https://github.com/fkr-0/reveal-peerjs-plugin.git
 cd reveal-peerjs-plugin
 pnpm install
 ```
 
 The local example uses the pinned Reveal.js development dependency, so development and Playwright runs do not require a CDN connection.
-The repository enforces pnpm and uses `pnpm-lock.yaml` as its only dependency lockfile.
+The repository uses pnpm and uses `pnpm-lock.yaml` as its only dependency lockfile.
 
 ### Available Scripts
 
@@ -379,7 +372,7 @@ MIT © [Your Name]
 
 ## 🔗 Links
 
-- [npm Package](https://www.npmjs.com/package/reveal-peerjs)
-- [GitHub Repository](https://github.com/yourusername/reveal-peerjs-plugin)
-- [Live Demo](https://yourusername.github.io/reveal-peerjs-plugin/example/)
-- [Issue Tracker](https://github.com/yourusername/reveal-peerjs-plugin/issues)
+- [Release Artifacts](https://github.com/fkr-0/reveal-peerjs-plugin/actions/workflows/release-artifacts.yml)
+- [GitHub Repository](https://github.com/fkr-0/reveal-peerjs-plugin)
+- [Live Demo](https://reveal-peerjs.fkr.dev/example/)
+- [Issue Tracker](https://github.com/fkr-0/reveal-peerjs-plugin/issues)

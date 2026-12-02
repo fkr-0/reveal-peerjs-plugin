@@ -60,18 +60,17 @@
 
     <section class="panel">
       <h2>Usage</h2>
-      <p>Install:</p>
-      <pre><code>pnpm add reveal-peerjs</code></pre>
+      <p>Download <a href="dist/reveal-peerjs.js">UMD</a> or <a href="dist/reveal-peerjs.es.js">ESM</a> into your project's <code>dist/</code> directory. For version-specific archives and checksums, see <a href="https://github.com/fkr-0/reveal-peerjs-plugin/actions/workflows/release-artifacts.yml">Release Artifacts</a>.</p>
       <p>ESM setup:</p>
       <pre><code>import Reveal from 'reveal.js';
-import RevealPeerJS from 'reveal-peerjs';
+import RevealPeerJS from './dist/reveal-peerjs.es.js';
 
 Reveal.initialize({
   hash: true,
   plugins: [RevealPeerJS]
 });</code></pre>
       <p>Script include:</p>
-      <pre><code>&lt;script src="https://cdn.jsdelivr.net/npm/reveal-peerjs@latest/dist/reveal-peerjs.js"&gt;&lt;/script&gt;
+      <pre><code>&lt;script src="https://reveal-peerjs.fkr.dev/dist/reveal-peerjs.js"&gt;&lt;/script&gt;
 &lt;script&gt;
   Reveal.initialize({ plugins: [RevealPeerJS] });
 &lt;/script&gt;</code></pre>
